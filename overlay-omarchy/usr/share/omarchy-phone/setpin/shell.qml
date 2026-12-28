@@ -29,7 +29,7 @@ ShellRoot {
 	}
 	function key(k) {
 		if (save.running) return
-		if (done) { if (k === "ok") Qt.quit(); return }
+		if (done) return
 		note = ""
 		if (k === "del") { pin = pin.slice(0, -1); return }
 		if (k !== "ok") { if (pin.length < 16) pin += k; return }
@@ -46,8 +46,13 @@ ShellRoot {
 			Text { anchors.horizontalCenter: parent.horizontalCenter; color: "#c0caf5"; font.pixelSize: 22; text: root.title }
 			Text { anchors.horizontalCenter: parent.horizontalCenter; color: "#a9b1d6"; font.pixelSize: 15; height: 20; text: root.note }
 			Text { anchors.horizontalCenter: parent.horizontalCenter; color: "#7aa2f7"; font.pixelSize: 24; height: 30; text: "●".repeat(root.pin.length) }
+			Rectangle {
+				visible: root.done; width: 276; height: 64; color: fin.pressed ? "#3b4261" : "#2f3b66"
+				Text { anchors.centerIn: parent; color: "#c0caf5"; font.pixelSize: 22; text: "Done" }
+				MouseArea { id: fin; anchors.fill: parent; onClicked: Qt.quit() }
+			}
 			Grid {
-				columns: 3; spacing: 12
+				visible: !root.done; columns: 3; spacing: 12
 				Repeater {
 					model: ["1","2","3","4","5","6","7","8","9","del","0","ok"]
 					Rectangle {
@@ -57,6 +62,11 @@ ShellRoot {
 						MouseArea { id: tap; anchors.fill: parent; onPressed: root.key(modelData) }
 					}
 				}
+			}
+			Rectangle {
+				visible: !root.done; width: 276; height: 52; color: shut.pressed ? "#3b4261" : "#11121a"; border.width: 1; border.color: "#3b4261"
+				Text { anchors.centerIn: parent; color: "#c0caf5"; font.pixelSize: 18; text: "Close" }
+				MouseArea { id: shut; anchors.fill: parent; enabled: !save.running; onClicked: Qt.quit() }
 			}
 		}
 	}

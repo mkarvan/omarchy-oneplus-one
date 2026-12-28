@@ -1,0 +1,7 @@
+#!/bin/bash
+# root: omarchy-phone-ssh on|off   signing in over Wi-Fi, with a key only
+case $1 in
+ on) systemctl enable -q --now sshd && echo open ;;
+ off) systemctl disable -q --now sshd; for p in $(pgrep -f '^sshd-session'); do kill $p 2>/dev/null; done; echo closed ;;
+ *) systemctl is-active -q sshd && echo open || echo closed ;;
+esac

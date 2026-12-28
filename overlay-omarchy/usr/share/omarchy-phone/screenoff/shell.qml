@@ -28,6 +28,11 @@ ShellRoot {
 					MouseArea { id: tap; anchors.fill: parent; onClicked: root.choose(modelData[0]) }
 				}
 			}
+			Rectangle {
+				width: 300; height: 52; color: shut.pressed ? "#3b4261" : "#11121a"; border.width: 1; border.color: "#3b4261"
+				Text { anchors.centerIn: parent; color: "#c0caf5"; font.pixelSize: 18; text: "Close" }
+				MouseArea { id: shut; anchors.fill: parent; onClicked: Qt.quit() }
+			}
 		}
 	}
 }

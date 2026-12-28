@@ -2,9 +2,10 @@
 Operation = Install
 Operation = Upgrade
 Type = Path
+Target = usr/share/moarchy/plugins/moarchy.common/Widgets.js
 Target = usr/share/moarchy/plugins/moarchy.common/widgets/Toggles.qml
 
 [Action]
-Description = Making the Rotate button turn the touch panel too
+Description = Fitting the pull-down panel to this phone
 When = PostTransaction
-Exec = /usr/local/bin/omarchy-phone-rotate-fix
+Exec = /usr/local/bin/omarchy-phone-panel

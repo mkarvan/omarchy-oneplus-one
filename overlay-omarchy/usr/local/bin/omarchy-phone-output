@@ -1,10 +1,11 @@
 #!/bin/bash
-# omarchy-phone-output [speaker|headset|headphones|toggle]   where sound goes and which mic is used
+# omarchy-phone-output [speaker|headset|headphones|toggle|get]   where sound goes and which mic is used
 # headset = earphones with their own mic, headphones = earphones without one (the phone's mic is used).
 # The phone can't detect the plug yet.
 card=$(pactl list cards short | awk '/platform-sound/{print $2;exit}'); [ -n "$card" ] || exit 1
 now=$(pactl list cards | sed -n '/platform-sound/,$p' | sed -n 's/.*Active Profile: HiFi (\(.*\))/\1/p' | head -1)
 to=${1:-toggle}
+[ "$to" != get ] || { case $now in *Speaker*|"") echo false;; *) echo true;; esac; exit; }
 [ "$to" != toggle ] || case $now in *Speaker*) to=headset;; *Headphones*Headset*) to=headphones;; *) to=speaker;; esac
 case $to in
   speaker) p="Mic, Speaker"; t="Speaker";; headset) p="Headphones, Headset"; t="Earphones with mic";;

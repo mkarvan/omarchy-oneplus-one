@@ -1,10 +1,12 @@
 #!/bin/bash
-# omarchy-phone-screenoff [SECONDS|never|get|start]   after how long without a touch the screen goes dark
+# omarchy-phone-screenoff [SECONDS|never|get|start|next|label]   after how long without a touch the screen goes dark
 F=${XDG_CONFIG_HOME:-$HOME/.config}/omarchy-phone/screen-off
 now=$(cat "$F" 2>/dev/null); [[ $now =~ ^([0-9]+|never)$ ]] || now=600
 case ${1:-get} in
   get) echo "$now"; exit;;
   start) ;;
+  label) case $now in never) echo "Always on";; *) [ "$now" -lt 60 ] && echo "Screen ${now}s" || echo "Screen $((now/60))m";; esac; exit;;
+  next) case $now in never) now=30;; *) if [ "$now" -lt 30 ]; then now=30; elif [ "$now" -lt 60 ]; then now=60; elif [ "$now" -lt 300 ]; then now=300; elif [ "$now" -lt 600 ]; then now=600; else now=never; fi;; esac;;
   never) now=never;;
   *) [[ $1 =~ ^[0-9]+$ && $1 -ge 15 && $1 -le 86400 ]] || { echo "usage: ${0##*/} SECONDS (15 or more)|never|get" >&2; exit 1; }; now=$1;;
 esac

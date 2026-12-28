@@ -80,7 +80,7 @@ chroot $R passwd -l phone; chroot $R passwd -l root
 echo 'phone ALL=(ALL) NOPASSWD: ALL' > $R/etc/sudoers.d/phone; chmod 440 $R/etc/sudoers.d/phone
 [ "${OMARCHY:-0}" = 1 ] || cp -r $R/usr/local/share/phone-test/home/. $R/home/phone/; chroot $R chown -R phone:phone /home/phone
 chmod 755 $R/usr/local/bin/*
-[ "${OMARCHY:-0}" != 1 ] || $R/usr/local/bin/omarchy-phone-rotate-fix $R
+[ "${OMARCHY:-0}" != 1 ] || { python3 $R/usr/local/bin/omarchy-phone-panel $R; chown root: $R/etc/sudoers.d/zz-omarchy-phone-buttons; chmod 440 $R/etc/sudoers.d/zz-omarchy-phone-buttons; }
 chroot $R systemctl enable NetworkManager usb-console.service serial-getty@ttyGS0.service
 chroot $R systemctl mask systemd-firstboot.service
 if [ "${OMARCHY:-0}" = 1 ]; then chroot $R systemctl enable zram-swap.service bluetooth systemd-timesyncd systemd-resolved; chroot $R usermod -aG feedbackd phone || true; install -D /dev/null $R/var/lib/systemd/timesync/clock; fi

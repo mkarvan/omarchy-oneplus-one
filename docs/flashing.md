@@ -93,14 +93,14 @@ sync; reboot -f
 With the cable in and no PIN set, the phone shows up as a serial port, and `scripts/phone-run.py 'command'` runs a command on it.
 `scripts/phone-put.sh` and `scripts/phone-send.py` copy small and large files. These look for a port with a Mac's naming.
 
-After setting a PIN, `sudo omarchy-phone-usb on` on the phone opens this again.
+Setting a PIN closes this. The USB button in the pull-down panel, or `sudo omarchy-phone-usb on`, opens it again. While it is open, the
+cable gives a command line without asking for the PIN.
 
 If the phone freezes, hold Power for 10 to 15 seconds.
 
 ## SSH over Wi-Fi
 
-The server is installed but off, and accepts only a key. No password or PIN works, and root can't sign in. Signing in from another
-computer hasn't been tested yet, only on the phone itself.
+The server is installed but off, and accepts only a key. No password or PIN works, and root can't sign in.
 
 On your computer, make a key and show its public half:
 
@@ -116,8 +116,10 @@ On the phone, do this over USB before you set a PIN, or in its own terminal. Put
 ```bash
 mkdir -p ~/.ssh && chmod 700 ~/.ssh && echo 'PUBLIC_KEY' >> ~/.ssh/authorized_keys && chmod 600 ~/.ssh/authorized_keys
 ```
+Then tap **SSH** in the pull-down panel, or run:
+
 ```bash
-sudo systemctl enable --now sshd
+sudo omarchy-phone-ssh on
 ```
 
 `ip -4 addr show wlan0` on the phone shows its address. Then, while the phone is awake and on the same Wi-Fi:
@@ -126,4 +128,5 @@ sudo systemctl enable --now sshd
 ssh -i ~/.ssh/omarchy_phone phone@ADDRESS
 ```
 
-SSH keeps working after you set a PIN. `sudo systemctl disable --now sshd` turns it off again.
+SSH keeps working after you set a PIN. The same button, or `sudo omarchy-phone-ssh off`, turns it off
+and ends open connections.

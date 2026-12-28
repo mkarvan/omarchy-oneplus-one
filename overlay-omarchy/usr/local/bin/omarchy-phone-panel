@@ -1,0 +1,41 @@
+#!/usr/bin/env python3
+"""Fit the pull-down panel to this phone: buttons for USB, SSH, earphones and the
+screen-off time, and a Rotate button that turns the touch panel too.
+Run at image build (argument: the image's folder) and by a pacman hook, since
+updates replace these files. Running it twice changes nothing."""
+import sys
+D = (sys.argv[1] if len(sys.argv) > 1 else '') + '/usr/share/moarchy/plugins/moarchy.common/'
+
+def fit(name, changes):
+    try: s = open(D + name, encoding='utf-8').read()
+    except FileNotFoundError: return
+    old = s
+    for old_text, new_text, mark in changes:
+        if mark in s: continue
+        if s.count(old_text) != 1: print(f'{name}: no place for "{mark}", left as it is', file=sys.stderr); continue
+        s = s.replace(old_text, new_text)
+    if s != old: open(D + name, 'w', encoding='utf-8').write(s)
+
+P = '/usr/local/bin/omarchy-phone-'
+def switch(id, name, glyph, read, on, off):
+    return f'''  {{ id: "{id}", name: "{name}", glyph: "{glyph}", on: true,
+    read: "{read}", cmdOn: "{on}", cmdOff: "{off}" }},
+'''
+tiles = (switch('phone-usb', 'USB', '\U000f0553', '[ -e /etc/omarchy-phone/usb-closed ] && echo false || echo true', f'sudo -n {P}usb on', f'sudo -n {P}usb off')
+  + switch('phone-ssh', 'SSH', '\U000f08a9', 'systemctl is-active -q sshd && echo true || echo false', f'sudo -n {P}ssh on', f'sudo -n {P}ssh off')
+  + switch('phone-ear', 'Earphones', '\U000f02cb', f'{P}output get', f'{P}output headset', f'{P}output speaker')
+  # "says": what `read` prints is the button's label
+  + f'''  {{ id: "phone-dark", name: "Screen off", glyph: "\U000f051b", on: true,
+    says: true, read: "{P}screenoff label", cmdOn: "{P}screenoff next" }},
+''')
+fit('Widgets.js', [('  { id: "nightlight", name: "Night light"', tiles + '  { id: "nightlight", name: "Night light"', 'phone-usb')])
+fit('widgets/Toggles.qml', [
+  ('scale = $3, transform = $n })', 'scale = $3, transform = $n }) hl.config({ input = { touchdevice = { transform = $n } } })', 'touchdevice'),
+  ('next[reader.modelData] = text.trim() === "true" || text.trim() === "1"',
+   'next[reader.modelData] = reader.def.says ? text.trim() : text.trim() === "true" || text.trim() === "1"', 'def.says ?'),
+  ('label: Catalogue.nameFor("quick-toggles", modelData)',
+   'label: typeof widget.shellState[modelData] === "string" && widget.shellState[modelData] !== "" ? widget.shellState[modelData] : Catalogue.nameFor("quick-toggles", modelData)', '=== "string"'),
+  # the sound and USB switches take longer than the first look
+  ('    recheck.restart()\n', '    recheck.restart(); recheckLate.restart()\n', 'recheckLate.restart'),
+  ('  Timer { id: recheck;', '  Timer { id: recheckLate; interval: 3500; onTriggered: widget.refresh() }\n  Timer { id: recheck;', 'id: recheckLate'),
+])

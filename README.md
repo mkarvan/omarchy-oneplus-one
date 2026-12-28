@@ -37,16 +37,18 @@ Tested on one OnePlus One (64 GB), on 2026-12-27, mostly for minutes at a time r
 | Wi-Fi | Works |
 | Starting by itself | Works after a restart, in about 50 seconds. A start from fully off and unplugged is not confirmed yet |
 | Speaker | Works in apps, without crackling |
-| Headphones | Work, clean on both sides. Plugging them in isn't noticed, so you switch in the Speaker / Headphones app |
-| Microphone | The phone's own works. A headset's picked up test tones with Apple earbuds, but a voice is untested |
-| YouTube | Plays in Firefox, with sound |
-| Full-screen video | Turns the picture and touch sideways, and back afterwards. An earlier version did this on the phone with a test page. The current one has run only in the emulator, and YouTube is untested |
+| Headphones | Work, clean on both sides. Plugging them in isn't noticed, so you switch with the Earphones button |
+| Microphone | The phone's own works, and so does the one on Apple earbuds. The earbud mic was a bit quiet and has been turned up since |
+| YouTube | Plays in Firefox, with sound. Full screen turns the picture and touch sideways, and back afterwards |
 | Rotate button | Turns picture and touch in the emulator. Untested on the phone |
+| Pull-down panel | Has extra buttons for USB access, SSH, earphones and screen-off time |
+| SSH | Works over Wi-Fi with a key, while the phone is awake. [Off until you turn it on](docs/flashing.md#ssh-over-wi-fi) |
+| Updates | Update System only brings Arch Linux ARM packages. The kernel, Omarchy and moarchy stay as built, and there is no automatic way back |
 | Other apps | Nearly all open. GNOME Web, and the Discord and X apps that use it, mostly fail: its 32-bit engine is broken |
 | Processor speed | About 2.3 GHz, with an [unmerged kernel change](docs/building.md#the-kernels) that also controls voltage |
 | Sleep | About 15 seconds after the screen goes dark, on battery. The Power button wakes it. One 23-minute test suggests roughly 20 hours on a full battery. Asleep, it's off Wi-Fi and reminders don't ring |
 | Screen-off time | You choose, from 15 seconds to never |
-| PIN lock | Works in tests. Read [what it does and doesn't protect](#security) |
+| PIN lock | Works. Read [what it does and doesn't protect](#security) |
 | Bluetooth | Finds devices. Pairing is untested |
 | Scrolling | About 55 frames per second in simulated swipes |
 | Calls, SMS, camera, GPS | Not set up. The phone apps are hidden |
@@ -117,7 +119,13 @@ logged-in command line. Anyone holding the phone or its cable has full control.
 USB. That stops someone who picks up the phone. It does not stop someone with a computer and some skill: the storage isn't encrypted and
 the bootloader is open. The same open door is [how you get back in](docs/flashing.md#forgotten-pin) after forgetting the PIN.
 
-The SSH server is off. [If you turn it on](docs/flashing.md#ssh-over-wi-fi), it only accepts a key, never a password or the PIN. Don't keep anything on the phone that you couldn't bear to lose or have read.
+**The USB and SSH buttons** in the pull-down panel don't ask for the PIN, so anyone holding the unlocked phone, and any program running
+on it, can use them. While USB access is open, the cable gives a command line without the PIN, even with the screen locked. It stays
+open after a restart, until you close it or set a new PIN.
+
+SSH is off in a new image. [When you turn it on](docs/flashing.md#ssh-over-wi-fi), it only accepts a key, never a password or the PIN.
+
+Don't keep anything on the phone that you couldn't bear to lose or have read.
 
 ## License
 

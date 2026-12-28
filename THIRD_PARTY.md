@@ -11,7 +11,7 @@ This repo holds scripts, settings and patches. Everything else is downloaded fro
 | `patches/sound/0100-oneplus-bacon-sound.patch` | This project, on top of the series above. Register values, the headphone power sequence and the microphone wiring follow OnePlus's own kernel source, © The Linux Foundation, and some lines are identical to it | GPL-2.0-only |
 | `patches/msm-mdp5-drop-stale-hwpipe-on-plane-enable.patch` | MahanHD, from [postmarketos-amami](https://github.com/MahanHD/postmarketos-amami) (patch 0011) | A change to Linux, so GPL-2.0-only. That repo has no license file of its own |
 | `patches/msm-gpu-*.patch`, `patches/msm-no-shrinker-*.patch` | This project, changes to Linux | GPL-2.0-only |
-| Text matched and replaced by `scripts/omarchy-layer.sh` and `omarchy-phone-rotate-fix` | Omarchy (David Heinemeier Hansson) and moarchy (Simon Schubert) | MIT |
+| Text matched and replaced by `scripts/omarchy-layer.sh` and `omarchy-phone-panel` | Omarchy (David Heinemeier Hansson) and moarchy (Simon Schubert) | MIT |
 | Interface, icons and wallpapers visible in the screenshots | Omarchy, moarchy and their sources; app and site logos belong to their owners | |
 | Video stills in `docs/screenshots/phone-youtube-*.png` | Big Buck Bunny, (c) Blender Foundation, [peach.blender.org](https://peach.blender.org) | CC BY 3.0 |
 

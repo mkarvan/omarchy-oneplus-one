@@ -1,0 +1,3 @@
+# The USB and SSH buttons in the pull-down panel work with one tap, without the PIN.
+# These four exact commands and nothing else.
+phone ALL=(root) NOPASSWD: /usr/local/bin/omarchy-phone-usb on, /usr/local/bin/omarchy-phone-usb off, /usr/local/bin/omarchy-phone-ssh on, /usr/local/bin/omarchy-phone-ssh off
