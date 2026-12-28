@@ -42,7 +42,7 @@ Tested on one OnePlus One (64 GB), on 2026-12-27, mostly for minutes at a time r
 | Headphones | Work, clean on both sides. Plugging them in isn't noticed, so you switch with the Earphones button |
 | Microphone | The phone's own works, and so does the one on Apple earbuds. The earbud mic was a bit quiet and has been turned up since |
 | YouTube | Plays in Firefox, with sound. Full screen turns the picture and touch sideways, and back afterwards |
-| Rotate button | Turns picture and touch in the emulator. Untested on the phone |
+| Rotate button | Turns picture and touch |
 | Pull-down panel | Has extra buttons for USB access, SSH, earphones and screen-off time |
 | SSH | Works over Wi-Fi with a key, while the phone is awake. [Off until you turn it on](docs/flashing.md#ssh-over-wi-fi) |
 | Updates | Update System only brings Arch Linux ARM packages. The kernel, Omarchy and moarchy stay as built, and there is no automatic way back |
