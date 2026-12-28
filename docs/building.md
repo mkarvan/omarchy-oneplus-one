@@ -3,9 +3,10 @@
 Built on an Apple silicon Mac with Apple's `container` tool. The builder needs about 12 GB of memory, all capabilities (it
 mounts images and registers an ARM emulator), and roughly 20 GB of disk. No step here touches a phone.
 
-These steps were pieced together from the builds that made the current phone image. The latest changes (Firefox, video
-support, browser and update fixes) were tested by hand on the phone, but the image has not been rebuilt with them, and the steps have not
-been run from start to finish on a clean copy of this repo.
+On 2026-12-27 every step below ran from a fresh copy of this repo, and the resulting image worked in the emulator. That exact image
+has not been put on a phone. The phone runs an earlier build, with the later changes made by hand.
+
+On a 10-core Mac, the builder took about 1 minute, each image 2 to 3, and each kernel 4 to 5.
 
 ## 1. Prepare
 
@@ -56,7 +57,9 @@ starts and reacts to touch. It says nothing about the phone's graphics chip, Wi-
 container run --rm -c 8 -m 12G --cap-add ALL -e ROOTFS=/work/build/omarchy/rootfs.ext4 -e DRIVE=emu-drive-omarchy.py -v "$PWD":/work omarchy-phone-builder bash /work/scripts/emulate.sh omarchy 600
 ```
 
-`DRIVE=emu-drive-omarchy2.py` visits the app drawer, control center, themes and menu instead. Screenshots and logs go to `build/emu/`.
+`DRIVE=emu-drive-omarchy2.py` visits the app drawer, control center, themes and menu instead. Screenshots and logs go to `build/emu/`, and a run takes about
+10 minutes. Look at the screenshots to judge it: the command ends without an error even if something went wrong. On a busy computer the
+emulated phone can fall behind, so repeat a run full of `[timeout]` lines.
 For the test image, leave out both settings and use `hyprland` or `sway` in place of `omarchy`. `sway` offers only OpenGL ES 2.0, so
 Hyprland fails and the automatic fallback runs.
 
@@ -67,6 +70,8 @@ The standard kernel can't change the processor's speed. `scripts/build-kernel-cp
 `out/cpu-test/boot.img`. Run it after step 2. Wrong voltages can crash a phone or corrupt data. We compared its
 voltages with OnePlus's own for our phone's chip and they matched, but chips differ. We tested for minutes, not hours, and its author saw
 random restarts before a fix that is included here.
+
+Known problem: this build blocks some Bluetooth parts, among them keyboards and file transfer. A fix is being worked on.
 
 `boot-oneshot.img` is the careful way to try it: at its first start it writes `/boot/good-boot.img` from the phone back to the boot
 partition, so the next restart uses the old kernel. Copy your working `boot.img` to that path first.

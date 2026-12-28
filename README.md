@@ -39,7 +39,7 @@ Tested on one OnePlus One (64 GB), on 2026-12-27, mostly for minutes at a time r
 | YouTube | Plays in Firefox, without sound |
 | Other apps | Nearly all open. GNOME Web, and the Discord and X apps that use it, mostly fail: its 32-bit engine is broken |
 | Scrolling | About 55 frames per second in simulated swipes |
-| Bluetooth | Finds devices. Pairing is untested |
+| Bluetooth | Finds devices. Pairing is untested, and the faster kernel blocks keyboards and file transfer for now |
 | Processor speed | About 2.3 GHz with an [experimental kernel](docs/building.md#experimental-faster-kernel), which this phone now uses. The standard one stays near 960 MHz |
 | Sound | Does not work: this kernel finds no sound hardware |
 | Sleep | Does not work, so expect short battery life. We have not measured it |
