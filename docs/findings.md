@@ -38,17 +38,18 @@ read. The image switches wallpapers instantly, and reads them at screen height i
 ## The browser
 
 - WebKit's 32-bit build here lacks basics such as `fetch` and timers, so most modern sites stay blank. Firefox has its own engine and works.
-- GNOME Web took about 40 seconds to show its first page, because it prepared its cookie-banner blocker again at each start. With only that off, it takes 9.
+- GNOME Web took about 40 seconds to show its first page, because it prepared its cookie-banner blocker again at each start. With only that off, it takes about 10.
 - GTK apps drew with the processor. `GSK_RENDERER=gl` moves that to the graphics chip and cut GNOME Web's load to about a quarter.
 
 ## Processor speed
 
 The standard kernel leaves the processor near 960 MHz of about 2,266. With the
-[experimental kernel](building.md#experimental-faster-kernel), single tasks ran about twice as fast. Four minutes of full load
-gave no wrong results, at 73 to 76 °C.
+[experimental kernel](building.md#experimental-faster-kernel), single tasks finish in about half to two
+thirds of the time. With all four cores busy it gains little, because it slows down at around 75 °C. Four minutes of full load gave
+no wrong results. Scrolling did not get smoother.
 
 ## Smaller things
 
 - neovim can't be installed on armv7h (it needs a library that is gone), so the image has vim.
 - `reboot bootloader` is ignored. Fastboot Mode needs the buttons.
-- Only one other `fastboot` version was tried: 37.0.3 hangs, 33.0.3 works.
+- Omarchy's small moarchy apps run inside the shell itself, so killing the process behind such a window takes the whole interface down.

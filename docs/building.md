@@ -3,8 +3,9 @@
 Built on an Apple silicon Mac with Apple's `container` tool. The builder needs about 12 GB of memory, all capabilities (it
 mounts images and registers an ARM emulator), and roughly 20 GB of disk. No step here touches a phone.
 
-These steps were pieced together from the builds that made the current phone image. They have not yet been run from start to
-finish on a clean copy of this repo.
+These steps were pieced together from the builds that made the current phone image. The latest changes (Firefox, video
+support, browser and update fixes) were tested by hand on the phone, but the image has not been rebuilt with them, and the steps have not
+been run from start to finish on a clean copy of this repo.
 
 ## 1. Prepare
 
@@ -63,7 +64,9 @@ Hyprland fails and the automatic fallback runs.
 
 The standard kernel can't change the processor's speed. `scripts/build-kernel-cpu.sh` adds an unmerged
 [pull request](https://github.com/msm8974-mainline/linux/pull/33) that controls both speed and **voltage**, and writes
-`out/cpu-test/boot.img`. Run it after step 2. Wrong voltages can crash a phone or corrupt data, so treat it as a test.
+`out/cpu-test/boot.img`. Run it after step 2. Wrong voltages can crash a phone or corrupt data. We compared its
+voltages with OnePlus's own for our phone's chip and they matched, but chips differ. We tested for minutes, not hours, and its author saw
+random restarts before a fix that is included here.
 
 `boot-oneshot.img` is the careful way to try it: at its first start it writes `/boot/good-boot.img` from the phone back to the boot
 partition, so the next restart uses the old kernel. Copy your working `boot.img` to that path first.

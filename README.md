@@ -28,20 +28,21 @@ has the scripts, settings and patches that put one together, plus an emulator se
 
 ## What works
 
-Tested on one OnePlus One (64 GB), on 2026-12-27.
+Tested on one OnePlus One (64 GB), on 2026-12-27, mostly for minutes at a time rather than days.
 
 | | |
 | --- | --- |
 | Screen, touch, on-screen keyboard | Works |
 | 3D graphics | Works (OpenGL ES 3.0). Rounded corners must stay off, [see below](docs/findings.md#rounded-corners-lock-up-the-graphics-chip) |
 | Wi-Fi | Works |
-| Starting by itself | Works after a restart. A start from fully off and unplugged is not confirmed yet |
+| Starting by itself | Works after a restart, in about 50 seconds. A start from fully off and unplugged is not confirmed yet |
 | YouTube | Plays in Firefox, without sound |
-| GNOME Web (Epiphany) | Opens simple pages. Most modern sites fail: its 32-bit engine is broken |
+| Other apps | Nearly all open. GNOME Web, and the Discord and X apps that use it, mostly fail: its 32-bit engine is broken |
+| Scrolling | About 55 frames per second in simulated swipes |
 | Bluetooth | Finds devices. Pairing is untested |
-| Processor speed | Stuck near 960 MHz with the standard kernel. An [experimental kernel](docs/building.md#experimental-faster-kernel) reaches 2,266 MHz |
+| Processor speed | About 2.3 GHz with an [experimental kernel](docs/building.md#experimental-faster-kernel), which this phone now uses. The standard one stays near 960 MHz |
 | Sound | Does not work: this kernel finds no sound hardware |
-| Sleep | Does not work, so the battery drains faster than on Android |
+| Sleep | Does not work, so expect short battery life. We have not measured it |
 | Calls, SMS, camera, GPS | Not set up. The phone apps are hidden |
 
 ## Try it in the emulator
