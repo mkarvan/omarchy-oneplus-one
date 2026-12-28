@@ -1,0 +1,15 @@
+--- a/drivers/gpu/drm/msm/msm_gem_shrinker.c
++++ b/drivers/gpu/drm/msm/msm_gem_shrinker.c
+@@ -213,6 +213,12 @@
+ {
+ 	struct msm_drm_private *priv = dev->dev_private;
+ 
++	/* Buffers in the VRAM carveout have no shmem backing (obj->filp is NULL):
++	 * purging them gives nothing back and dereferences NULL.
++	 */
++	if (priv->vram.size)
++		return 0;
++
+ 	priv->shrinker = shrinker_alloc(0, "drm-msm_gem");
+ 	if (!priv->shrinker)
+ 		return -ENOMEM;

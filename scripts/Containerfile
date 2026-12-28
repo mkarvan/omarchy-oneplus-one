@@ -1,0 +1,6 @@
+FROM docker.io/library/debian:trixie
+RUN apt-get update && apt-get install -y --no-install-recommends \
+  pacman-package-manager makepkg qemu-user-static qemu-system-arm e2fsprogs android-sdk-libsparse-utils \
+  mkbootimg curl ca-certificates gnupg xz-utils zstd git file python3 device-tree-compiler \
+  binutils libarchive-tools socat fdisk kmod
+RUN apt-get install -y --no-install-recommends clang lld llvm make bison flex bc libssl-dev libelf-dev perl patch

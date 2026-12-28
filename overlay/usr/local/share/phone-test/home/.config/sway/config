@@ -1,0 +1,8 @@
+output * scale 3
+output * bg #1a1b26 solid_color
+default_border pixel 2
+gaps inner 8
+client.focused #7aa2f7 #7aa2f7 #1a1b26 #7aa2f7 #7aa2f7
+exec qs -c test > ~/logs/quickshell.log 2>&1
+exec phone-keyboard
+exec foot phone-report

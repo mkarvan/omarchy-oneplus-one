@@ -1,0 +1,9 @@
+[Unit]
+Description=Serial console over the USB cable
+After=systemd-modules-load.service sys-kernel-config.mount
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/bin/usb-console
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,13 @@
+#!/bin/bash
+# Try Hyprland; if it does not stay up for 20 seconds, fall back to Sway.
+# Which one ran, and why, is kept in ~/logs.
+L=~/logs; mkdir -p $L; [ -f ~/.wm-env ] && . ~/.wm-env
+if [ ! -e ~/.use-sway ]; then
+  t=$(date +%s); export PHONE_WM=Hyprland
+  Hyprland --config ~/.config/hypr/hyprland.lua > $L/hyprland.log 2>&1; rc=$?
+  d=$(( $(date +%s) - t )); echo "$(date -Is) Hyprland exit=$rc after ${d}s" >> $L/session.log
+  [ $d -ge 20 ] && exit 0
+fi
+export PHONE_WM=Sway
+sway > $L/sway.log 2>&1; echo "$(date -Is) Sway exit=$?" >> $L/session.log
+sleep 5

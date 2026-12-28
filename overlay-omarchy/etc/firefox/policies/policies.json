@@ -1,0 +1,3 @@
+{"policies":{"DontCheckDefaultBrowser":true,"DisableTelemetry":true,"DisableFirefoxStudies":true,
+"OverrideFirstRunPage":"","OverridePostUpdatePage":"",
+"UserMessaging":{"WhatsNew":false,"ExtensionRecommendations":false,"FeatureRecommendations":false,"SkipOnboarding":true,"MoreFromMozilla":false}}}

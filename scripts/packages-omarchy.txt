@@ -1,0 +1,64 @@
+# Added on top of packages.txt for the Omarchy image
+# shell
+upower
+feedbackd
+qt6-5compat
+qt6-imageformats
+swayidle
+swaylock
+wl-clipboard
+inotify-tools
+xdg-desktop-portal-gtk
+xdg-desktop-portal-hyprland
+polkit-gnome
+gnome-keyring
+libsecret
+hyprsunset
+adw-gtk-theme
+layer-shell-qt
+python
+python-gobject
+slurp
+satty
+pipewire
+pipewire-pulse
+wireplumber
+pamixer
+playerctl
+brightnessctl
+bluez
+bluez-utils
+imagemagick
+noto-fonts
+noto-fonts-emoji
+xdg-user-dirs
+xdg-terminal-exec
+# Omarchy's terminal tools
+bat
+bluetui
+btop
+eza
+expac
+fastfetch
+fd
+fzf
+git
+gum
+impala
+jq
+lazygit
+man-db
+ripgrep
+starship
+tldr
+tmux
+unzip
+zoxide
+vim  # neovim is uninstallable on armv7h (needs libtermkey, which is gone)
+# apps
+epiphany
+nautilus
+firefox
+gst-plugins-good
+gst-plugins-bad
+gst-libav

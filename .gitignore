@@ -1,0 +1,12 @@
+# Downloads, build trees and images. Never commit these: the images contain
+# proprietary firmware, and a phone backup is specific to one phone.
+/cache/
+/build/
+/out/
+/backup/
+*.img
+*.simg
+*.ext4
+*.apk
+*.pkg.tar.*
+.DS_Store

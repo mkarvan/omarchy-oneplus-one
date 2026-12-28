@@ -1,0 +1,8 @@
+[Unit]
+Description=Compressed swap in memory
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/bin/sh -c 'd=$(zramctl --find --size 1536M --algorithm lz4 || zramctl --find --size 1536M) && mkswap "$d" && swapon -p 100 "$d"'
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,69 @@
+# Building and emulating
+
+Built on an Apple silicon Mac with Apple's `container` tool. The builder needs about 12 GB of memory, all capabilities (it
+mounts images and registers an ARM emulator), and roughly 20 GB of disk. No step here touches a phone.
+
+These steps were pieced together from the builds that made the current phone image. They have not yet been run from start to
+finish on a clean copy of this repo.
+
+## 1. Prepare
+
+```bash
+scripts/fetch-sources.sh
+```
+```bash
+container build -t omarchy-phone-builder -f scripts/Containerfile scripts
+```
+
+All later steps run in that container, from the top folder of the repo:
+
+```bash
+alias builder='container run --rm -c 8 -m 12G --cap-add ALL -v "$PWD":/work omarchy-phone-builder'
+```
+
+## 2. Build, in this order
+
+The small test image comes first, because the kernel build and `boot.img` read their settings and modules from it.
+
+```bash
+builder bash /work/scripts/build-rootfs.sh
+```
+```bash
+builder bash /work/scripts/build-kernel.sh
+```
+```bash
+container run --rm -c 8 -m 12G --cap-add ALL -e OMARCHY=1 -e PHONE_TZ=UTC -v "$PWD":/work omarchy-phone-builder bash /work/scripts/build-rootfs.sh
+```
+
+Set `PHONE_TZ` to your time zone, such as `Europe/Berlin`. The result is in `out/omarchy/`:
+
+| File | What it is |
+| --- | --- |
+| `rootfs-op1.simg` | The system, for the phone's data partition |
+| `boot.img` | Patched kernel and a small first program that opens a USB console |
+| `lk2nd.img` | Second bootloader |
+
+Arch Linux ARM keeps only the newest packages, so a later build will not be identical and can break. `phone-packages.txt` records
+the kernel and firmware versions used.
+
+## 3. Emulate
+
+The phone's kernel can't run in an emulator, so this uses a generic ARM kernel with the same system. It shows whether the desktop
+starts and reacts to touch. It says nothing about the phone's graphics chip, Wi-Fi or speed.
+
+```bash
+container run --rm -c 8 -m 12G --cap-add ALL -e ROOTFS=/work/build/omarchy/rootfs.ext4 -e DRIVE=emu-drive-omarchy.py -v "$PWD":/work omarchy-phone-builder bash /work/scripts/emulate.sh omarchy 600
+```
+
+`DRIVE=emu-drive-omarchy2.py` visits the app drawer, control center, themes and menu instead. Screenshots and logs go to `build/emu/`.
+For the test image, leave out both settings and use `hyprland` or `sway` in place of `omarchy`. `sway` offers only OpenGL ES 2.0, so
+Hyprland fails and the automatic fallback runs.
+
+## Experimental faster kernel
+
+The standard kernel can't change the processor's speed. `scripts/build-kernel-cpu.sh` adds an unmerged
+[pull request](https://github.com/msm8974-mainline/linux/pull/33) that controls both speed and **voltage**, and writes
+`out/cpu-test/boot.img`. Run it after step 2. Wrong voltages can crash a phone or corrupt data, so treat it as a test.
+
+`boot-oneshot.img` is the careful way to try it: at its first start it writes `/boot/good-boot.img` from the phone back to the boot
+partition, so the next restart uses the old kernel. Copy your working `boot.img` to that path first.

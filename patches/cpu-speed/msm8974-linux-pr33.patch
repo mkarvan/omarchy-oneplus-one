@@ -1,0 +1,2816 @@
+From d165b540fe325ffa4c1baaf9aac8933331bbbb2e Mon Sep 17 00:00:00 2001
+From: Akash P <akashnoreplay@gmail.com>
+Date: Wed, 7 Oct 2026 23:19:30 +0530
+Subject: [PATCH 01/18] clk: qcom: clk-krait: don't return an error code
+ through the u8 parent index
+
+krait_mux_get_parent() returns clk_mux_val_to_index() directly, but
+.get_parent returns u8: when the hardware holds a selector that is not in
+parent_map, -EINVAL becomes 234.
+
+That value does not stay contained. krait_notifier_cb() stores it in
+mux->old_index and hands it back to .set_parent on POST_RATE_CHANGE, where
+clk_mux_index_to_val() indexes parent_map[234] - roughly 930 bytes past a
+two or three entry table - and the result, masked to the mux width, is
+written into a live CPU or L2 clock mux. Since the value written can itself
+be one of the unmapped selectors, one occurrence makes the fault stick.
+
+Unmapped selectors exist today: 1 and 3 for the secondary mux, 3 for the
+primary. Return the safe parent instead and warn once.
+
+Suggested-by: Marc Lainez <marc.lainez@gmail.com>
+Assisted-by: LLM
+Signed-off-by: Akash P <akashnoreplay@gmail.com>
+---
+ drivers/clk/qcom/clk-krait.c | 17 ++++++++++++++++-
+ 1 file changed, 16 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/clk/qcom/clk-krait.c b/drivers/clk/qcom/clk-krait.c
+index f5ce403e1e276..8c197ca16d293 100644
+--- a/drivers/clk/qcom/clk-krait.c
++++ b/drivers/clk/qcom/clk-krait.c
+@@ -80,13 +80,28 @@ static u8 krait_mux_get_parent(struct clk_hw *hw)
+ {
+ 	struct krait_mux_clk *mux = to_krait_mux_clk(hw);
+ 	u32 sel;
++	int index;
+ 
+ 	sel = krait_get_l2_indirect_reg(mux->offset);
+ 	sel >>= mux->shift;
+ 	sel &= mux->mask;
+ 	mux->en_mask = sel;
+ 
+-	return clk_mux_val_to_index(hw, mux->parent_map, 0, sel);
++	index = clk_mux_val_to_index(hw, mux->parent_map, 0, sel);
++	if (index < 0) {
++		/*
++		 * The hardware holds a selector this mux has no mapping for.
++		 * Returning the error through the u8 return type would turn
++		 * -EINVAL into index 234, which callers then feed back to
++		 * .set_parent and into parent_map[] - far out of bounds of a
++		 * two or three entry table. Report the safe parent instead.
++		 */
++		pr_warn_once("%s: unmapped mux selector %u, assuming safe parent\n",
++			     clk_hw_get_name(hw), sel);
++		return mux->safe_sel;
++	}
++
++	return index;
+ }
+ 
+ const struct clk_ops krait_mux_clk_ops = {
+
+From e2beb07986795380da97deca9f2a79170c778f21 Mon Sep 17 00:00:00 2001
+From: Akash P <akashnoreplay@gmail.com>
+Date: Wed, 7 Oct 2026 23:19:30 +0530
+Subject: [PATCH 02/18] clk: qcom: hfpll: fix lock bit polling condition and
+ warn on timeout
+
+The regmap_read_poll_timeout condition was inverted, checking
+!(val & BIT(hd->lock_bit)) which caused the poll loop to terminate
+immediately before the HFPLL locked.
+
+Fix the polling condition to wait until the lock bit is asserted.
+Because callers hold the h->lock spinlock, switch to atomic polling
+(regmap_read_poll_timeout_atomic) and emit a diagnostic WARN_ONCE with
+the PLL name and L_VAL if the PLL fails to lock within the timeout.
+
+Assisted-by: LLM
+Signed-off-by: Akash P <akashnoreplay@gmail.com>
+---
+ drivers/clk/qcom/clk-hfpll.c | 21 ++++++++++++---------
+ 1 file changed, 12 insertions(+), 9 deletions(-)
+
+diff --git a/drivers/clk/qcom/clk-hfpll.c b/drivers/clk/qcom/clk-hfpll.c
+index 705352aff0677..442a7feda3314 100644
+--- a/drivers/clk/qcom/clk-hfpll.c
++++ b/drivers/clk/qcom/clk-hfpll.c
+@@ -76,16 +76,19 @@ static void __clk_hfpll_enable(struct clk_hw *hw)
+ 	regmap_update_bits(regmap, hd->mode_reg, PLL_RESET_N, PLL_RESET_N);
+ 
+ 	/* Wait for PLL to lock. */
+-	if (hd->status_reg)
+-		/*
+-		 * Busy wait. Should never timeout, we add a timeout to
+-		 * prevent any sort of stall.
+-		 */
+-		regmap_read_poll_timeout(regmap, hd->status_reg, val,
+-					 !(val & BIT(hd->lock_bit)), 0,
+-					 100 * USEC_PER_MSEC);
+-	else
++	if (hd->status_reg) {
++		if (regmap_read_poll_timeout_atomic(regmap, hd->status_reg, val,
++						    val & BIT(hd->lock_bit),
++						    1, 200)) {
++			u32 l_val = 0;
++
++			regmap_read(regmap, hd->l_reg, &l_val);
++			WARN_ONCE(1, "%s failed to lock in 200 us (L_VAL %u)\n",
++				  clk_hw_get_name(hw), l_val);
++		}
++	} else {
+ 		udelay(60);
++	}
+ 
+ 	/* Enable PLL output. */
+ 	regmap_update_bits(regmap, hd->mode_reg, PLL_OUTCTRL, PLL_OUTCTRL);
+
+From 56dea4d4532c98778bf1c09adaaf2418269ec328 Mon Sep 17 00:00:00 2001
+From: Akash P <akashnoreplay@gmail.com>
+Date: Wed, 7 Oct 2026 23:19:30 +0530
+Subject: [PATCH 03/18] clk: qcom: hfpll: add MSM8974 HFPLL support
+
+Add HFPLL configuration data for Qualcomm MSM8974 SoCs.
+The MSM8974 HFPLL requires specific VCO and lock parameters:
+- Low VCO max rate: 1248 MHz
+- VCO mask: 0x100000
+- Initial L_VAL seed: 0x1c (537.6 MHz) to ensure secondary cores have a
+  valid, lockable default when enabled before rate reinitialization
+- Minimum rate: 537.6 MHz, maximum rate: 2.9 GHz
+- Config register val: 0x04d0405d with lock bit at 16
+
+Add "qcom,msm8974-hfpll" compatible to qcom_hfpll_match_table.
+
+Assisted-by: LLM
+Signed-off-by: Akash P <akashnoreplay@gmail.com>
+---
+ drivers/clk/qcom/hfpll.c | 23 +++++++++++++++++++++--
+ 1 file changed, 21 insertions(+), 2 deletions(-)
+
+diff --git a/drivers/clk/qcom/hfpll.c b/drivers/clk/qcom/hfpll.c
+index b0b0cb074b4ab..e3038a0802638 100644
+--- a/drivers/clk/qcom/hfpll.c
++++ b/drivers/clk/qcom/hfpll.c
+@@ -83,13 +83,32 @@ static const struct hfpll_data msm8976_cci = {
+ 	.max_rate = 902400000UL,
+ };
+ 
++static const struct hfpll_data msm8974 = {
++	.mode_reg = 0x00,
++	.l_reg = 0x04,
++	.m_reg = 0x08,
++	.n_reg = 0x0c,
++	.user_reg = 0x10,
++	.config_reg = 0x14,
++	.config_val = 0x04d0405d,
++	.status_reg = 0x1c,
++	.lock_bit = 16,
++
++	.l_val = 0x1c,
++	.user_val = 0x8,
++	.user_vco_mask = 0x100000,
++	.low_vco_max_rate = 1248000000,
++	.min_rate = 537600000UL,
++	.max_rate = 2900000000UL,
++};
++
+ static const struct of_device_id qcom_hfpll_match_table[] = {
++	{ .compatible = "qcom,msm8974-hfpll", .data = &msm8974 },
++	{ .compatible = "qcom,hfpll", .data = &msm8974 },
+ 	{ .compatible = "qcom,msm8976-hfpll-a53", .data = &msm8976_a53 },
+ 	{ .compatible = "qcom,msm8976-hfpll-a72", .data = &msm8976_a72 },
+ 	{ .compatible = "qcom,msm8976-hfpll-cci", .data = &msm8976_cci },
+ 	{ .compatible = "qcom,qcs404-hfpll", .data = &qcs404 },
+-	/* Deprecated in bindings */
+-	{ .compatible = "qcom,hfpll", .data = &qcs404 },
+ 	{ }
+ };
+ MODULE_DEVICE_TABLE(of, qcom_hfpll_match_table);
+
+From 93db7b329101ac612bf834b9faad23218a724766 Mon Sep 17 00:00:00 2001
+From: Akash P <akashnoreplay@gmail.com>
+Date: Wed, 7 Oct 2026 23:19:30 +0530
+Subject: [PATCH 04/18] clk: qcom: krait-cc: fix secondary-mux parent order,
+ aux name, and aborts
+
+Fix multiple issues in the Krait clock controller driver:
+1. Secondary mux parent order was inverted relative to sec_mux_map:
+   sec_mux_map maps index 0 -> select 2 (aux) and index 1 -> select 0 (qsb).
+   Reorder sec_mux_list so aux is index 0 and qsb is index 1.
+2. Fix typo in secondary mux aux parent name ("apu_aux" -> "acpu_aux")
+   and call clk_prepare_enable on gpll0_vote so GPLL0 remains active
+   when running at <= 300 MHz.
+3. Handle ABORT_RATE_CHANGE in krait_notifier_cb: if another notifier
+   aborts the transition, restore the previous parent rather than leaving
+   the CPU or L2 mux permanently parked on the safe parent.
+
+Assisted-by: LLM
+Signed-off-by: Akash P <akashnoreplay@gmail.com>
+---
+ drivers/clk/qcom/krait-cc.c | 24 ++++++++++++++++--------
+ 1 file changed, 16 insertions(+), 8 deletions(-)
+
+diff --git a/drivers/clk/qcom/krait-cc.c b/drivers/clk/qcom/krait-cc.c
+index f29d6dd1f3ac1..16a5668cd57da 100644
+--- a/drivers/clk/qcom/krait-cc.c
++++ b/drivers/clk/qcom/krait-cc.c
+@@ -52,11 +52,11 @@ static int krait_notifier_cb(struct notifier_block *nb,
+ 		ret = krait_mux_clk_ops.set_parent(&mux->hw, mux->safe_sel);
+ 		mux->reparent = false;
+ 	/*
+-	 * By the time POST_RATE_CHANGE notifier is called,
+-	 * clk framework itself would have changed the parent for the new rate.
+-	 * Only otherwise, put back to the old parent.
++	 * ABORT_RATE_CHANGE has to be handled the same way: the core sends it
++	 * when any notifier fails PRE, and without restoring the parent here
++	 * the CPU (or the L2) is left on the safe parent permanently.
+ 	 */
+-	} else if (event == POST_RATE_CHANGE) {
++	} else if (event == POST_RATE_CHANGE || event == ABORT_RATE_CHANGE) {
+ 		if (!mux->reparent)
+ 			ret = krait_mux_clk_ops.set_parent(&mux->hw,
+ 							   mux->old_index);
+@@ -145,9 +145,15 @@ krait_add_sec_mux(struct device *dev, int id, const char *s,
+ {
+ 	int cpu, ret;
+ 	struct krait_mux_clk *mux;
++	/*
++	 * Parent order must line up with sec_mux_map: the hardware select
++	 * value for the aux source is 2 and for QSB is 0 (the vendor's
++	 * clock-krait-8974 MUX_SRC_LIST is the register-level reference).
++	 * The aux entry (index 0) is filled in below.
++	 */
+ 	static struct clk_parent_data sec_mux_list[2] = {
+-		{ .name = "qsb", .fw_name = "qsb" },
+ 		{},
++		{ .name = "qsb", .fw_name = "qsb" },
+ 	};
+ 	struct clk_init_data init = {
+ 		.parent_data = sec_mux_list,
+@@ -188,10 +194,11 @@ krait_add_sec_mux(struct device *dev, int id, const char *s,
+ 			clk = ERR_PTR(-ENOMEM);
+ 			goto err_aux;
+ 		}
+-		sec_mux_list[1].fw_name = parent_name;
+-		sec_mux_list[1].name = parent_name;
++		sec_mux_list[0].fw_name = parent_name;
++		sec_mux_list[0].name = parent_name;
+ 	} else {
+-		sec_mux_list[1].name = "apu_aux";
++		sec_mux_list[0].name = "acpu_aux";
++		sec_mux_list[0].fw_name = "acpu_aux";
+ 	}
+ 
+ 	ret = devm_clk_hw_register(dev, &mux->hw);
+@@ -362,6 +369,7 @@ static int krait_cc_probe(struct platform_device *pdev)
+ 						"gpll0_vote", 0, 1, 2);
+ 		if (IS_ERR(clk))
+ 			return PTR_ERR(clk);
++		clk_prepare_enable(clk);
+ 	}
+ 
+ 	/* Krait configurations have at most 4 CPUs and one L2 */
+
+From 49fae828a1421d7f7d4d11c96af8610173503029 Mon Sep 17 00:00:00 2001
+From: Marc Lainez <marc.lainez@gmail.com>
+Date: Mon, 3 Aug 2026 08:33:43 +0200
+Subject: [PATCH 05/18] clk: qcom: krait-cc: program the APC power-gate
+ sequencer at probe
+
+The per-core KPSS APC power-gate hardware (head-switch sequencer, its
+delay configuration, and the MDD bandgap) comes out of the boot chain
+completely unprogrammed on msm8974: APC_PWR_GATE_MODE, APC_PWR_GATE_DLY
+and PWR_GATE_CONFIG all read 0x0 on live pro silicon (KPSS version
+0x20010000).  The downstream krait-regulator driver programs this block
+at probe, before any CPU rail movement (kvreg_hw_init()/glb_init()),
+and its invariants make that a hard prerequisite for gang-rail voltage
+changes.
+
+Without it, this platform silently resets (PS_HOLD, no console output,
+nothing in ramoops) under cpufreq voltage swings with loaded cores:
+reproducibly within ~3 minutes with three cores pinned busy at 960 MHz
+while cpu0 cycles 300 <-> 2265.6 MHz, and rarely at idle as well.  An
+earlier register-poke experiment programming exactly these registers on
+a live system yielded a ~4x transition-survival improvement, and the
+running stock firmware on the same device holds every core in BHS mode
+across full-span voltage swings (observed via the vendor regulator
+debugfs while forcing frequency changes).
+
+Program the vendor values in krait_cc_probe() before the CPU clocks are
+registered, so no cpufreq transition can ever precede the
+configuration: global PWR_GATE_CONFIG (0x0308736e on KPSS > 2.0, the
+pro-silicon bi-modal head-switch config), per-core MDD_CONFIG_CTL 0x190
++ MDD_MODE 0x2, sequencer delays 0x30430600, and APC_PWR_GATE_MODE 0x21
+(sequencer enabled, static BHS mode; the core LDO is deliberately not
+used).  Runtime writes to these registers reset the SoC, so boot-time
+programming while the cores are quiescent is the only safe point.
+
+The addresses are SoC-fixed for the KPSS subsystem; an upstream
+submission would introduce a proper qcom,krait-apc binding instead.
+
+Assisted-by: Claude:claude-opus-4-8
+(cherry picked from commit ed54c8b527ca5ac5f6a6238f7c76d2eb2ce43ea7)
+---
+ drivers/clk/qcom/krait-cc.c | 80 +++++++++++++++++++++++++++++++++++++
+ 1 file changed, 80 insertions(+)
+
+diff --git a/drivers/clk/qcom/krait-cc.c b/drivers/clk/qcom/krait-cc.c
+index 16a5668cd57da..a84f157e2e92c 100644
+--- a/drivers/clk/qcom/krait-cc.c
++++ b/drivers/clk/qcom/krait-cc.c
+@@ -2,6 +2,7 @@
+ // Copyright (c) 2018, The Linux Foundation. All rights reserved.
+ 
+ #include <linux/kernel.h>
++#include <linux/delay.h>
+ #include <linux/init.h>
+ #include <linux/module.h>
+ #include <linux/platform_device.h>
+@@ -350,6 +351,82 @@ static const struct of_device_id krait_cc_match_table[] = {
+ };
+ MODULE_DEVICE_TABLE(of, krait_cc_match_table);
+ 
++/*
++ * KPSS APC power-gate sequencer + MDD bandgap configuration.
++ *
++ * The per-core APC power-gate hardware (head-switch sequencer and the MDD
++ * bandgap that references the core LDO) comes out of the boot chain
++ * completely unprogrammed on msm8974 (all registers read 0x0), and nothing
++ * in the mainline stack ever configures it.  The downstream
++ * krait-regulator driver programs it at probe, before any CPU rail
++ * movement (kvreg_hw_init()/glb_init()), and treats that as a hard
++ * prerequisite: with the sequencer unconfigured, gang-rail voltage swings
++ * driven by cpufreq silently reset the SoC (PS_HOLD, no console output)
++ * within minutes once cores are under load.
++ *
++ * Program the vendor values here, before the CPU clocks are registered,
++ * so that no cpufreq transition can ever precede this configuration.
++ * BHS-only static mode is used (no core LDO), which is the mode the
++ * running vendor stack keeps whenever core voltages exceed 850 mV.
++ *
++ * The addresses are SoC-fixed for the KPSS subsystem; a proper binding
++ * (qcom,krait-apc) would be needed for an upstream submission.
++ */
++#define KPSS_GCC_PHYS		0xf9011000
++#define KPSS_GCC_SIZE		0x1000
++#define KPSS_GCC_VERSION	0xfd0
++#define KPSS_PWR_GATE_CONFIG	0x044
++#define KPSS_VERSION_2P0	0x20000000
++
++#define KRAIT_ACS_PHYS(cpu)	(0xf9088000 + 0x10000 * (cpu))
++#define KRAIT_ACS_SIZE		0x3000
++#define APC_PWR_GATE_MODE	0x1c
++#define APC_PWR_GATE_DLY	0x20
++#define APC_MDD_CONFIG_CTL	0x2800
++#define APC_MDD_MODE		0x2810
++
++static void krait_apc_hw_init(struct device *dev)
++{
++	void __iomem *gcc, *acs;
++	u32 version;
++	int cpu;
++
++	gcc = ioremap(KPSS_GCC_PHYS, KPSS_GCC_SIZE);
++	if (!gcc) {
++		dev_warn(dev, "APC: cannot map KPSS GCC, power-gate config skipped\n");
++		return;
++	}
++	version = readl_relaxed(gcc + KPSS_GCC_VERSION);
++	writel_relaxed(version > KPSS_VERSION_2P0 ? 0x0308736e : 0x0008736e,
++		       gcc + KPSS_PWR_GATE_CONFIG);
++	mb();
++	iounmap(gcc);
++
++	for_each_possible_cpu(cpu) {
++		acs = ioremap(KRAIT_ACS_PHYS(cpu), KRAIT_ACS_SIZE);
++		if (!acs) {
++			dev_warn(dev, "APC: cannot map CPU%d ACS\n", cpu);
++			continue;
++		}
++		/* MDD bandgap that references the LDO, then enable MDD */
++		writel_relaxed(0x00000190, acs + APC_MDD_CONFIG_CTL);
++		writel_relaxed(0x00000002, acs + APC_MDD_MODE);
++		mb();
++		udelay(5);
++		if (version > KPSS_VERSION_2P0) {
++			/* hardware sequencer delays, then enable it in BHS mode */
++			writel_relaxed(0x30430600, acs + APC_PWR_GATE_DLY);
++			writel_relaxed(0x00000021, acs + APC_PWR_GATE_MODE);
++			mb();
++			udelay(1);
++		}
++		iounmap(acs);
++	}
++
++	dev_info(dev, "APC power-gate sequencer configured (KPSS %08x, BHS)\n",
++		 version);
++}
++
+ static int krait_cc_probe(struct platform_device *pdev)
+ {
+ 	struct device *dev = &pdev->dev;
+@@ -359,6 +436,9 @@ static int krait_cc_probe(struct platform_device *pdev)
+ 	struct clk *clk, **clks;
+ 	bool unique_aux = !!device_get_match_data(dev);
+ 
++	if (!unique_aux)	/* msm8974 family (krait-cc-v2) */
++		krait_apc_hw_init(dev);
++
+ 	/* Rate is 1 because 0 causes problems for __clk_mux_determine_rate */
+ 	clk = clk_register_fixed_rate(dev, "qsb", NULL, 0, 1);
+ 	if (IS_ERR(clk))
+
+From 9d65910acb309d39fbeaa7f18302306c75fec961 Mon Sep 17 00:00:00 2001
+From: Marc Lainez <marc.lainez@gmail.com>
+Date: Fri, 31 Jul 2026 21:12:16 +0200
+Subject: [PATCH 06/18] soc: qcom: spm: add MSM8974 L2 SAW2 gang-rail voltage
+ support
+
+The Krait cores on MSM8974 share a single voltage rail (the "gang
+supply") driven by the L2 APCS SAW2, not by the per-CPU SAW voltage
+control that older mainline spm.c modelled. Without a driver for this
+rail the CPU runs at whatever voltage the bootloader left, with no
+per-OPP margin: under sustained load at 960 MHz the rail droops and the
+SoC yanks PS_HOLD (a silent reset), which this fork reproduced and
+attributed on 6.12 with a load+DVFS stress and the pon-reason
+instrument.
+
+Register the L2 SAW2 as a regulator (of_match "regulator") whose
+set_voltage_sel drives smp_set_vdd_v2_1_l2: it clears the VCTL PORT
+field, writes the vlevel, and verifies PMIC_STS before returning,
+propagating a failure through set_vdd_ret so a bad rail write aborts the
+transition instead of silently continuing. The v2.1 range is
+REGULATOR_LINEAR_RANGE(350000, 70, 255, 5000) with no invented board
+margin. Wire it to the CPUs via cpu-supply + operating-points-v2
+opp-microvolt (done in the DT change).
+
+Ported from this fork's 6.18 line, where the feature landed as nine
+incremental commits:
+
+  401fec35e189 soc: qcom: spm: Add L2 SAW2 regulator support for MSM8974 gang supply
+  609e2c283b38 soc: qcom: spm: Clear VCTL PORT field in L2 gang-rail voltage writes
+  2bc1999098fb soc: qcom: spm: Fix vlevel encoding for the MSM8974 gang rail
+  8ec3dd7bb397 soc: qcom: spm: Verify PMIC_STS after L2 gang-rail voltage writes
+  aa2ed4e190b5 soc: qcom: spm: drop the unused per-CPU v2.1 voltage setter
+  d2e1d8bf08e7 soc: qcom: spm: abort the transition when the rail write fails
+  7e336d0ec0eb soc: qcom: spm: stop re-arming AVS on the v2.1 gang rail
+  29018f8942a3 soc: qcom: spm: stop writing a PMIC payload into the per-CPU SAWs
+  0e91a5cc7bec soc: qcom: spm: drop the invented board voltage margin
+
+6.12's spm.c had already dropped the old per-CPU v2.1 voltage
+infrastructure upstream, so those nine do not cherry-pick onto this base
+(they add-then-remove code 6.12 lacks); this squashes them into the
+reviewed end state, which is bisectable and compiles as one change.
+
+Assisted-by: Claude:claude-opus-4-8
+(cherry picked from commit c6ccc851bb502ecffdaca757954fc79c70ef13c4)
+---
+ drivers/soc/qcom/spm.c | 212 ++++++++++++++++++++++++++++++++++++-----
+ 1 file changed, 188 insertions(+), 24 deletions(-)
+
+diff --git a/drivers/soc/qcom/spm.c b/drivers/soc/qcom/spm.c
+index f75659fff2874..088fea13bea1b 100644
+--- a/drivers/soc/qcom/spm.c
++++ b/drivers/soc/qcom/spm.c
+@@ -40,6 +40,12 @@
+ #define SPM_AVS_CTL_MAX_VLVL		GENMASK(22, 17)
+ #define SPM_AVS_CTL_MIN_VLVL		GENMASK(15, 10)
+ 
++/* SAW2 v2.1 specific definitions */
++#define SPM_2_1_VCTL_VLVL		GENMASK(7, 0)
++#define SPM_2_1_VCTL_PORT		GENMASK(18, 16)
++#define SPM_2_1_AVS_CTL_AVS_ENABLED	BIT(0)
++#define SPM_2_1_PMIC_STS_CURR_VLVL	GENMASK(7, 0)
++
+ enum spm_reg {
+ 	SPM_REG_CFG,
+ 	SPM_REG_SPM_CTL,
+@@ -85,6 +91,11 @@ struct spm_driver_data {
+ 	struct device *dev;
+ 	unsigned int volt_sel;
+ 	int reg_cpu;
++	/*
++	 * set_vdd() cannot return a value (it is an smp_call_func_t), so it
++	 * records the outcome here for spm_set_voltage_sel() to propagate.
++	 */
++	int set_vdd_ret;
+ };
+ 
+ static const u16 spm_reg_offset_v4_1[SPM_REG_NR] = {
+@@ -194,7 +205,43 @@ static const u16 spm_reg_offset_v2_1[SPM_REG_NR] = {
+ 	[SPM_REG_SEQ_ENTRY]	= 0x80,
+ };
+ 
+-/* SPM register data for 8974, 8084 */
++/* Extended v2.1 offset table with voltage control registers for 8974/8084 */
++static const u16 spm_reg_offset_v2_1_cpu[SPM_REG_NR] = {
++	[SPM_REG_CFG]		= 0x08,
++	[SPM_REG_STS0]		= 0x0C,
++	[SPM_REG_PMIC_STS]	= 0x14,
++	[SPM_REG_RST]		= 0x18,
++	[SPM_REG_VCTL]		= 0x1C,
++	[SPM_REG_AVS_CTL]	= 0x20,
++	[SPM_REG_AVS_LIMIT]	= 0x24,
++	[SPM_REG_SPM_CTL]	= 0x30,
++	[SPM_REG_DLY]		= 0x34,
++	[SPM_REG_PMIC_DATA_0]	= 0x40,
++	[SPM_REG_PMIC_DATA_1]	= 0x44,
++	[SPM_REG_SEQ_ENTRY]	= 0x80,
++};
++
++static void smp_set_vdd_v1_1(void *data);
++
++static struct linear_range spm_v1_1_regulator_range =
++	REGULATOR_LINEAR_RANGE(700000, 0, 56, 12500);
++
++/*
++ * The selector written to VCTL[7:0] is the raw FTS2 setpoint, zero-based
++ * from 0 V in 5 mV steps; the usable range is 350 mV (70) to 1.275 V (255).
++ */
++static struct linear_range spm_v2_1_regulator_range =
++	REGULATOR_LINEAR_RANGE(350000, 70, 255, 5000);
++
++/*
++ * SPM register data for 8974, 8084 per-CPU.
++ *
++ * These SAWs run idle/sleep sequences only: on MSM8974 the L2/APCS SAW is the
++ * one wired to the PMIC over SPMI, and the vendor accordingly gives its per-CPU
++ * nodes no pmic-data at all.  Use the plain v2.1 offset table so PMIC_DATA_0/1
++ * are not even mapped here - the extended table plus a PMIC payload would let a
++ * per-CPU sequencer drive the shared Krait rail behind the regulator's back.
++ */
+ static const struct spm_reg_data spm_reg_8974_8084_cpu  = {
+ 	.reg_offset = spm_reg_offset_v2_1,
+ 	.spm_cfg = 0x1,
+@@ -206,6 +253,29 @@ static const struct spm_reg_data spm_reg_8974_8084_cpu  = {
+ 	.start_index[PM_SLEEP_MODE_SPC] = 3,
+ };
+ 
++static void smp_set_vdd_v2_1_l2(void *data);
++
++/*
++ * SPM register data for 8974, 8084 L2/APCS master SAW2.
++ * On MSM8974, only the L2 SAW2 is connected to the PMIC via SPMI for
++ * voltage control.  Per-CPU SAW2 units handle only idle/sleep sequences.
++ * The L2 SAW2 controls the shared Krait voltage rail (gang supply).
++ */
++static const struct spm_reg_data spm_reg_8974_8084_l2  = {
++	.reg_offset = spm_reg_offset_v2_1_cpu,
++	.spm_cfg = 0x14,
++	.spm_dly = 0x3C102800,
++	.pmic_data[0] = 0x02030080,
++	.pmic_data[1] = 0x00030000,
++	.seq = { 0x1F, 0x00, 0x03, 0x00, 0x0F },
++	.start_index[PM_SLEEP_MODE_STBY] = 0,
++	.start_index[PM_SLEEP_MODE_SPC] = 0,
++	.set_vdd = smp_set_vdd_v2_1_l2,
++	.range = &spm_v2_1_regulator_range,
++	.init_uV = 1100000,
++	.ramp_delay = 1250,
++};
++
+ /* SPM register data for 8226 */
+ static const struct spm_reg_data spm_reg_8226_cpu  = {
+ 	.reg_offset = spm_reg_offset_v2_1,
+@@ -231,12 +301,6 @@ static const u16 spm_reg_offset_v1_1[SPM_REG_NR] = {
+ 	[SPM_REG_SEQ_ENTRY]	= 0x80,
+ };
+ 
+-static void smp_set_vdd_v1_1(void *data);
+-
+-/* SPM register data for 8064 */
+-static struct linear_range spm_v1_1_regulator_range =
+-	REGULATOR_LINEAR_RANGE(700000, 0, 56, 12500);
+-
+ static const struct spm_reg_data spm_reg_8064_cpu = {
+ 	.reg_offset = spm_reg_offset_v1_1,
+ 	.spm_cfg = 0x1F,
+@@ -307,9 +371,25 @@ static int spm_set_voltage_sel(struct regulator_dev *rdev, unsigned int selector
+ 	struct spm_driver_data *drv = rdev_get_drvdata(rdev);
+ 
+ 	drv->volt_sel = selector;
++	drv->set_vdd_ret = 0;
++
++	if (drv->reg_cpu >= 0) {
++		int ret = smp_call_function_single(drv->reg_cpu,
++						  drv->reg_data->set_vdd,
++						  drv, true);
++		return ret ? : drv->set_vdd_ret;
++	}
++
++	drv->reg_data->set_vdd(drv);
+ 
+-	/* Always do the SAW register writes on the corresponding CPU */
+-	return smp_call_function_single(drv->reg_cpu, drv->reg_data->set_vdd, drv, true);
++	/*
++	 * Propagate a failed rail write.  Without this the OPP core sees
++	 * success and goes on to raise the clock, so a rail that never reached
++	 * the requested level is followed by a frequency the silicon has not
++	 * been given the voltage for.  The vendor driver returns -EIO here and
++	 * aborts the transition for the same reason.
++	 */
++	return drv->set_vdd_ret;
+ }
+ 
+ static int spm_get_voltage_sel(struct regulator_dev *rdev)
+@@ -385,6 +465,75 @@ static void smp_set_vdd_v1_1(void *data)
+ 	}
+ }
+ 
++
++/*
++ * smp_set_vdd_v2_1_l2 - Set voltage via L2/APCS SAW2 (MSM8974 gang supply).
++ *
++ * On MSM8974 only the L2 SAW2 at 0xf9012000 is wired to the PMIC via SPMI.
++ * This function is called directly (not via smp_call_function_single) because
++ * L2 SAW2 MMIO is bus-accessible from any CPU.
++ */
++static void smp_set_vdd_v2_1_l2(void *data)
++{
++	struct spm_driver_data *drv = data;
++	unsigned int vctl, avs_ctl, pmic_sts;
++	unsigned int vlevel, volt_sel;
++	bool avs_enabled;
++
++	volt_sel = drv->volt_sel;
++	vlevel = volt_sel;
++
++	avs_ctl = spm_register_read(drv, SPM_REG_AVS_CTL);
++	avs_enabled = avs_ctl & SPM_2_1_AVS_CTL_AVS_ENABLED;
++
++	if (avs_enabled) {
++		avs_ctl &= ~SPM_2_1_AVS_CTL_AVS_ENABLED;
++		spm_register_write(drv, SPM_REG_AVS_CTL, avs_ctl);
++	}
++
++	spm_register_write(drv, SPM_REG_RST, 1);
++
++	vctl = spm_register_read(drv, SPM_REG_VCTL);
++
++	/*
++	 * PORT must be 0 (the vctl port): nonzero ports route the data byte
++	 * to the PMIC phase/PFM controls instead of the voltage setpoint,
++	 * and PMIC_STS only reflects writes made through port 0.
++	 */
++	vctl &= ~(SPM_2_1_VCTL_VLVL | SPM_2_1_VCTL_PORT);
++	vctl |= vlevel;
++
++	spm_register_write(drv, SPM_REG_VCTL, vctl);
++
++	/*
++	 * Wait for the PMIC arbiter to latch the new setpoint.  The analog
++	 * ramp is waited out by the regulator core via ramp_delay.
++	 */
++	if (read_poll_timeout_atomic(spm_register_read,
++				     pmic_sts,
++				     (pmic_sts & SPM_2_1_PMIC_STS_CURR_VLVL) == vlevel,
++				     1, 200, false,
++				     drv, SPM_REG_PMIC_STS)) {
++		dev_err_ratelimited(drv->dev, "timeout setting the voltage (%x %x)!\n",
++				    pmic_sts & 0xff, vlevel);
++		drv->set_vdd_ret = -ETIMEDOUT;
++		return;
++	}
++
++	/*
++	 * AVS is left disabled deliberately.  It is off by design on this SoC:
++	 * the vendor programs AVS_CTL/AVS_LIMIT to zero on every SAW at init
++	 * and never arms it.  The window this code used to rebuild cannot even
++	 * be expressed in the registers it writes - MIN_VLVL and MAX_VLVL are
++	 * 6 bits wide, inherited from v1.1 whose selectors fit, while a v2.1
++	 * selector reaches 255, so a window built from one is silently
++	 * truncated: selector 180 (900 mV) becomes 48 (240 mV), authorising the
++	 * hardware to track the shared Krait rail down to an arbitrary level
++	 * with no software involvement.
++	 */
++	drv->set_vdd_ret = 0;
++}
++
+ static int spm_get_cpu(struct device *dev)
+ {
+ 	int cpu;
+@@ -441,18 +590,14 @@ static int spm_register_regulator(struct device *dev, struct spm_driver_data *dr
+ 	rdesc->ramp_delay = drv->reg_data->ramp_delay;
+ 
+ 	ret = spm_get_cpu(dev);
+-	if (ret < 0)
+-		return ret;
+-
+-	drv->reg_cpu = ret;
+-	dev_dbg(dev, "SAW2 bound to CPU %d\n", drv->reg_cpu);
++	if (ret >= 0) {
++		drv->reg_cpu = ret;
++		dev_dbg(dev, "SAW2 regulator bound to CPU %d\n", drv->reg_cpu);
++	} else {
++		drv->reg_cpu = -1;
++		dev_dbg(dev, "SAW2 L2 regulator (shared rail)\n");
++	}
+ 
+-	/*
+-	 * Program initial voltage, otherwise registration will also try
+-	 * setting the voltage, which might result in undervolting the CPU.
+-	 */
+-	drv->volt_sel = DIV_ROUND_UP(drv->reg_data->init_uV - rdesc->min_uV,
+-				     rdesc->uV_step);
+ 	ret = linear_range_get_selector_high(drv->reg_data->range,
+ 					     drv->reg_data->init_uV,
+ 					     &drv->volt_sel,
+@@ -462,8 +607,18 @@ static int spm_register_regulator(struct device *dev, struct spm_driver_data *dr
+ 		return ret;
+ 	}
+ 
+-	/* Always do the SAW register writes on the corresponding CPU */
+-	smp_call_function_single(drv->reg_cpu, drv->reg_data->set_vdd, drv, true);
++	/*
++	 * Program initial voltage to hardware so the SAW2 VCTL register
++	 * matches the value we report via get_voltage_sel.
++	 */
++	if (drv->reg_data->set_vdd) {
++		if (drv->reg_cpu >= 0)
++			smp_call_function_single(drv->reg_cpu,
++						 drv->reg_data->set_vdd,
++						 drv, true);
++		else
++			drv->reg_data->set_vdd(drv);
++	}
+ 
+ 	rdev = devm_regulator_register(dev, rdesc, &config);
+ 	if (IS_ERR(rdev)) {
+@@ -489,6 +644,8 @@ static const struct of_device_id spm_match_table[] = {
+ 	  .data = &spm_reg_8939_cpu },
+ 	{ .compatible = "qcom,msm8974-saw2-v2.1-cpu",
+ 	  .data = &spm_reg_8974_8084_cpu },
++	{ .compatible = "qcom,msm8974-saw2-v2.1-l2",
++	  .data = &spm_reg_8974_8084_l2 },
+ 	{ .compatible = "qcom,msm8976-gold-saw2-v2.3-l2",
+ 	  .data = &spm_reg_8976_gold_l2 },
+ 	{ .compatible = "qcom,msm8976-silver-saw2-v2.3-l2",
+@@ -538,8 +695,15 @@ static int spm_dev_probe(struct platform_device *pdev)
+ 	 * CPU was held in reset, the reset signal could trigger the SPM state
+ 	 * machine, before the sequences are completely written.
+ 	 */
+-	spm_register_write(drv, SPM_REG_AVS_CTL, drv->reg_data->avs_ctl);
+-	spm_register_write(drv, SPM_REG_AVS_LIMIT, drv->reg_data->avs_limit);
++	/*
++	 * Write these whenever the SoC maps them, rather than only when the
++	 * value is nonzero: zero is a meaningful value here - it means "AVS
++	 * off" - and skipping it leaves whatever the bootloader armed in place.
++	 */
++	if (drv->reg_data->reg_offset[SPM_REG_AVS_CTL])
++		spm_register_write(drv, SPM_REG_AVS_CTL, drv->reg_data->avs_ctl);
++	if (drv->reg_data->reg_offset[SPM_REG_AVS_LIMIT])
++		spm_register_write(drv, SPM_REG_AVS_LIMIT, drv->reg_data->avs_limit);
+ 	spm_register_write(drv, SPM_REG_CFG, drv->reg_data->spm_cfg);
+ 	spm_register_write(drv, SPM_REG_DLY, drv->reg_data->spm_dly);
+ 	spm_register_write(drv, SPM_REG_PMIC_DLY, drv->reg_data->pmic_dly);
+
+From e40f3e6a4acd6ba37f3c3dafa6d706b84961ef18 Mon Sep 17 00:00:00 2001
+From: Marc Lainez <marc.lainez@gmail.com>
+Date: Fri, 31 Jul 2026 23:39:02 +0200
+Subject: [PATCH 07/18] soc: qcom: spm: run the msm8974 L2 gang-rail write
+ preempt-disabled
+
+The Krait cores share one voltage rail driven through the L2/APCS SAW2.
+Changing it is a short RST -> VCTL -> PMIC_STS-poll handshake in
+smp_set_vdd_v2_1_l2().  Because that rail has no associated CPU
+(reg_cpu < 0), spm_set_voltage_sel() runs it directly in the caller's
+context on whatever CPU the cpufreq transition landed on, with
+preemption enabled.  If that CPU is scheduled away - or enters cpuidle
+and runs its own per-core SPM power-collapse sequence - between the RST
+and the end of the PMIC handshake, the SAW state machine on the shared
+rail is torn mid-operation and the SoC silently drops PS_HOLD.  At field
+DVFS rates this is the fork's long-hunted per-transition idle/DVFS reset
+(minutes-to-hours MTBF); a frequency-storm reproduces it in seconds.
+
+The vendor does the register-identical write but wraps it in
+get_cpu()/put_cpu() (arch/arm/mach-msm/spm_devices.c
+msm_spm_smp_set_vdd) and further pins the whole voltage-then-clock
+transition to the target CPU at SCHED_FIFO, so the write can never be
+preempted or the CPU idled mid-handshake.  Disable preemption across the
+L2 set_vdd here to give the same guarantee.  IRQs are left enabled
+deliberately: the vendor's apcs-master path does not disable them, and
+the poll is already the atomic read_poll_timeout_atomic() variant with no
+sleeping, so this is safe under preempt-off.
+
+Register sequence and SAW config were already vendor-faithful; this
+supplies the one missing piece of context.  Isovoltage (no VCTL write)
+was transition-stable, which isolated the write itself as the trigger;
+dynamic SMPS phase/FTS was tried and refuted (harmful, and the vendor's
+use-phase-switching is absent so it never runs), so it is not included.
+
+Assisted-by: Claude:claude-opus-4-8 subagent-source-analysis
+(cherry picked from commit 4c98238ddbd0f164cb55262222a52b2979176f93)
+---
+ drivers/soc/qcom/spm.c | 15 +++++++++++++++
+ 1 file changed, 15 insertions(+)
+
+diff --git a/drivers/soc/qcom/spm.c b/drivers/soc/qcom/spm.c
+index 088fea13bea1b..86562f43b6806 100644
+--- a/drivers/soc/qcom/spm.c
++++ b/drivers/soc/qcom/spm.c
+@@ -380,7 +380,22 @@ static int spm_set_voltage_sel(struct regulator_dev *rdev, unsigned int selector
+ 		return ret ? : drv->set_vdd_ret;
+ 	}
+ 
++	/*
++	 * Run the L2/APCS gang-rail write (RST kick -> VCTL -> PMIC_STS poll)
++	 * with preemption disabled.  This rail has no associated CPU
++	 * (reg_cpu < 0) so set_vdd() executes in the caller's context on an
++	 * arbitrary CPU; if that CPU is scheduled away - or, worse, enters
++	 * cpuidle and runs its own per-core SPM power-collapse sequence -
++	 * between the RST and the completion of the PMIC handshake, the SAW
++	 * state machine on the shared rail is left mid-operation and the SoC
++	 * silently resets (PS_HOLD).  The vendor wraps the identical write in
++	 * get_cpu()/put_cpu() for exactly this reason; preemption-off is the one
++	 * context it guarantees that this driver lacked.  IRQs are deliberately
++	 * left enabled - the vendor's apcs-master path does not disable them.
++	 */
++	preempt_disable();
+ 	drv->reg_data->set_vdd(drv);
++	preempt_enable();
+ 
+ 	/*
+ 	 * Propagate a failed rail write.  Without this the OPP core sees
+
+From 162b0d9025b20e3411cc9669d62afbfb37babae6 Mon Sep 17 00:00:00 2001
+From: Marc Lainez <marc.lainez@gmail.com>
+Date: Sat, 1 Aug 2026 08:37:05 +0200
+Subject: [PATCH 08/18] soc: qcom: spm: boot the msm8974 gang-rail SMPS into
+ PWM/4-phase
+
+The bootloader leaves the buck feeding the shared Krait rail in a
+light-load configuration.  That holds up at idle and under frequency
+transitions, but a sustained multi-core load draws more current than it
+can supply: the SoC-side rail droops and the SoC silently drops PS_HOLD
+while VBAT stays healthy.  Measured on an FP2 with a 35 Hz fsync'd VBAT
+log: an identical pinned 4-core load at 960 MHz died in 30-144 s with
+VBAT flat at 4.19 V, and ran indefinitely (with normal temperature climb)
+after the only change of forcing the SMPS to PWM/4-phase through the SAW
+VCTL ports.
+
+Set that configuration once at probe for the L2/APCS gang-rail SAW: FTS
+mode PWM (port 2, 0x80), then all four phases (port 1, count-1 = 3),
+each write confirmed by the PMIC FSM returning to idle, with the
+vendor's 50 us settles.  The vendor reaches the same state through its
+per-transition phase management; a per-transition port write was
+A/B-tested here and measured worse (3x sooner reset under a transition
+storm), so the static configuration is deliberate.  Cost: PFM idle
+efficiency is lost until phase management is done properly - tracked
+with the deep-idle coordination work.
+
+Assisted-by: Claude:claude-opus-4-8
+(cherry picked from commit 8ecbddae6e91352ba19256c6314cf933438ad93c)
+---
+ drivers/soc/qcom/spm.c | 55 ++++++++++++++++++++++++++++++++++++++++++
+ 1 file changed, 55 insertions(+)
+
+diff --git a/drivers/soc/qcom/spm.c b/drivers/soc/qcom/spm.c
+index 86562f43b6806..75d0d01f44245 100644
+--- a/drivers/soc/qcom/spm.c
++++ b/drivers/soc/qcom/spm.c
+@@ -7,6 +7,7 @@
+  */
+ 
+ #include <linux/bitfield.h>
++#include <linux/delay.h>
+ #include <linux/err.h>
+ #include <linux/init.h>
+ #include <linux/io.h>
+@@ -45,6 +46,16 @@
+ #define SPM_2_1_VCTL_PORT		GENMASK(18, 16)
+ #define SPM_2_1_AVS_CTL_AVS_ENABLED	BIT(0)
+ #define SPM_2_1_PMIC_STS_CURR_VLVL	GENMASK(7, 0)
++#define SPM_2_1_PMIC_STS_STATE		GENMASK(17, 16)
++
++/*
++ * The gang-rail SAW2 also carries the SMPS phase count (VCTL port 1) and
++ * FTS mode (VCTL port 2); the data byte for port 2 selects PFM (0x00) or
++ * PWM (0x80).
++ */
++#define SPM_SAW_PHASE_PORT		1
++#define SPM_SAW_FTS_PORT		2
++#define SPM_FTS_PWM			0x80
+ 
+ enum spm_reg {
+ 	SPM_REG_CFG,
+@@ -481,6 +492,28 @@ static void smp_set_vdd_v1_1(void *data)
+ }
+ 
+ 
++/*
++ * Write one of the L2 SAW2's non-voltage PMIC ports: the SMPS phase count on
++ * port 1, the FTS mode on port 2.  Unlike the voltage port (0) these do not
++ * update PMIC_STS[7:0], so completion is confirmed by waiting for the PMIC FSM
++ * to return to idle (PMIC_STS[17:16] == 0), as the vendor does.  The next
++ * voltage write clears the port field back to 0.
++ */
++static int spm_saw_write_pmic_port(struct spm_driver_data *drv, u32 port,
++				   u32 data)
++{
++	unsigned int vctl, pmic_sts;
++
++	vctl = spm_register_read(drv, SPM_REG_VCTL);
++	vctl &= ~(SPM_2_1_VCTL_VLVL | SPM_2_1_VCTL_PORT);
++	vctl |= FIELD_PREP(SPM_2_1_VCTL_PORT, port) | (data & 0xff);
++	spm_register_write(drv, SPM_REG_VCTL, vctl);
++
++	return read_poll_timeout_atomic(spm_register_read, pmic_sts,
++					!(pmic_sts & SPM_2_1_PMIC_STS_STATE),
++					1, 200, false, drv, SPM_REG_PMIC_STS);
++}
++
+ /*
+  * smp_set_vdd_v2_1_l2 - Set voltage via L2/APCS SAW2 (MSM8974 gang supply).
+  *
+@@ -731,6 +764,28 @@ static int spm_dev_probe(struct platform_device *pdev)
+ 	if (drv->reg_data->reg_offset[SPM_REG_SPM_CTL])
+ 		spm_set_low_power_mode(drv, PM_SLEEP_MODE_STBY);
+ 
++	/*
++	 * MSM8974 gang rail: put the SMPS into its heavy-load configuration
++	 * (PWM mode, all four phases) once at boot.  The bootloader leaves the
++	 * buck in a light-load configuration; it holds up under idle and
++	 * frequency transitions, but sustained multi-core load draws more
++	 * current than that configuration can supply and the SoC-side rail
++	 * droops into a silent PS_HOLD reset while VBAT stays healthy
++	 * (measured: identical 4-core load dies in seconds to minutes in the
++	 * boot configuration and runs indefinitely in PWM/4-phase).  The vendor
++	 * reaches the same state through its per-transition phase management;
++	 * setting it statically avoids that machinery (a per-transition port
++	 * write A/B-tested worse here) at the cost of PFM idle efficiency.
++	 */
++	if (drv->reg_data == &spm_reg_8974_8084_l2) {
++		if (spm_saw_write_pmic_port(drv, SPM_SAW_FTS_PORT, SPM_FTS_PWM))
++			dev_warn(&pdev->dev, "failed to set the SMPS to PWM\n");
++		udelay(50);	/* PFM -> PWM exit settle */
++		if (spm_saw_write_pmic_port(drv, SPM_SAW_PHASE_PORT, 3))
++			dev_warn(&pdev->dev, "failed to set 4-phase mode\n");
++		udelay(50);	/* phase-count raise settle */
++	}
++
+ 	if (IS_ENABLED(CONFIG_REGULATOR))
+ 		return spm_register_regulator(&pdev->dev, drv);
+ 
+
+From 995a6f59339d88c79f7a27c635e27e9b67775534 Mon Sep 17 00:00:00 2001
+From: Marc Lainez <marc.lainez@gmail.com>
+Date: Mon, 3 Aug 2026 11:56:18 +0200
+Subject: [PATCH 09/18] soc: qcom: spm: only cache a voltage selector the PMIC
+ confirmed
+
+spm_set_voltage_sel() stored the requested selector in drv->volt_sel -
+the same field get_voltage_sel() reports - before the SAW2/PMIC
+handshake ran, and the timeout path never rolled it back.  That turns
+one failed rail write into a silent, persistent lie:
+
+  1. the write times out; -ETIMEDOUT is propagated and the regulator
+     core rolls the consumer vote back, skipping the ramp delay;
+  2. regulator_set_voltage_triplet() retries the identical request
+     (min == target in the msm8974 OPP tables); the retry looks up
+     old_selector via get_voltage_sel(), sees the poisoned cache match
+     the request, and returns success WITHOUT touching the hardware
+     and WITHOUT any ramp delay;
+  3. dev_pm_opp_set_rate() proceeds to raise the CPU clock against a
+     rail that never moved - on this platform a silent PS_HOLD reset;
+  4. the cache stays wrong for that selector until reboot, so every
+     later request for it is also skipped.
+
+The timeout path is additionally invisible in practice: the error
+print happens under preempt_disable(), so printk defers it, and the
+brownout that follows within the same transition means it is never
+flushed - consistent with these resets never leaving a trace in
+ramoops.
+
+Keep the requested selector in a new volt_sel_req field (the input to
+the cross-CPU set_vdd() callbacks) and commit volt_sel only after the
+PMIC handshake confirms the level, in both the v1.1 and v2.1 writers.
+A failed write now leaves the cache at the last confirmed selector, so
+the regulator core retry performs a real hardware write instead of
+laundering the failure into a false success.
+
+Assisted-by: Claude:claude-fable-5
+(cherry picked from commit c1076b55dd058b3add29346f634917662a58dfef)
+---
+ drivers/soc/qcom/spm.c | 19 ++++++++++++++++---
+ 1 file changed, 16 insertions(+), 3 deletions(-)
+
+diff --git a/drivers/soc/qcom/spm.c b/drivers/soc/qcom/spm.c
+index 75d0d01f44245..3802fcc9d1792 100644
+--- a/drivers/soc/qcom/spm.c
++++ b/drivers/soc/qcom/spm.c
+@@ -100,7 +100,17 @@ struct spm_driver_data {
+ 	void __iomem *reg_base;
+ 	const struct spm_reg_data *reg_data;
+ 	struct device *dev;
++	/*
++	 * volt_sel_req is the selector a set_vdd() call must program;
++	 * volt_sel is the last selector CONFIRMED by the PMIC handshake and
++	 * is what get_voltage_sel() reports.  They must stay separate: if a
++	 * failed write updated volt_sel, the regulator core's retry would
++	 * compare the request against the poisoned cache, skip the hardware
++	 * write AND the ramp delay, and report success - after which the OPP
++	 * core raises the CPU clock against a rail that never moved.
++	 */
+ 	unsigned int volt_sel;
++	unsigned int volt_sel_req;
+ 	int reg_cpu;
+ 	/*
+ 	 * set_vdd() cannot return a value (it is an smp_call_func_t), so it
+@@ -381,7 +391,7 @@ static int spm_set_voltage_sel(struct regulator_dev *rdev, unsigned int selector
+ {
+ 	struct spm_driver_data *drv = rdev_get_drvdata(rdev);
+ 
+-	drv->volt_sel = selector;
++	drv->volt_sel_req = selector;
+ 	drv->set_vdd_ret = 0;
+ 
+ 	if (drv->reg_cpu >= 0) {
+@@ -439,7 +449,7 @@ static void smp_set_vdd_v1_1(void *data)
+ 	unsigned int vlevel, volt_sel;
+ 	bool avs_enabled;
+ 
+-	volt_sel = drv->volt_sel;
++	volt_sel = drv->volt_sel_req;
+ 	vlevel = volt_sel | 0x80; /* band */
+ 
+ 	avs_ctl = spm_register_read(drv, SPM_REG_AVS_CTL);
+@@ -474,6 +484,7 @@ static void smp_set_vdd_v1_1(void *data)
+ 		dev_err_ratelimited(drv->dev, "timeout setting the voltage (%x %x)!\n", sts, vlevel);
+ 		goto enable_avs;
+ 	}
++	drv->volt_sel = volt_sel;
+ 
+ 	if (avs_enabled) {
+ 		unsigned int max_avs = volt_sel;
+@@ -528,7 +539,7 @@ static void smp_set_vdd_v2_1_l2(void *data)
+ 	unsigned int vlevel, volt_sel;
+ 	bool avs_enabled;
+ 
+-	volt_sel = drv->volt_sel;
++	volt_sel = drv->volt_sel_req;
+ 	vlevel = volt_sel;
+ 
+ 	avs_ctl = spm_register_read(drv, SPM_REG_AVS_CTL);
+@@ -579,6 +590,7 @@ static void smp_set_vdd_v2_1_l2(void *data)
+ 	 * hardware to track the shared Krait rail down to an arbitrary level
+ 	 * with no software involvement.
+ 	 */
++	drv->volt_sel = volt_sel;
+ 	drv->set_vdd_ret = 0;
+ }
+ 
+@@ -654,6 +666,7 @@ static int spm_register_regulator(struct device *dev, struct spm_driver_data *dr
+ 		dev_err(dev, "Initial uV value out of bounds\n");
+ 		return ret;
+ 	}
++	drv->volt_sel_req = drv->volt_sel;
+ 
+ 	/*
+ 	 * Program initial voltage to hardware so the SAW2 VCTL register
+
+From 42934358f1237138df435a2d6ecf4debaef3b0ef Mon Sep 17 00:00:00 2001
+From: Marc Lainez <marc.lainez@gmail.com>
+Date: Tue, 4 Aug 2026 12:25:43 +0200
+Subject: [PATCH 10/18] soc: qcom: spm: count rail handshake writes and
+ timeouts
+
+A voltage write whose PMIC handshake does not complete is the one event on
+this platform known to end in a silent reset, once software goes on to
+clock the CPU against a rail that never moved.  It was only observable as
+a rate-limited log line, and that line is printed from a preempt-disabled
+section, so it can be lost entirely when the machine dies inside the same
+transition.
+
+Count the attempts and the timeouts, and expose both through debugfs
+alongside the requested and confirmed selectors.  A counter survives what
+a printk does not, and it makes "did the rail handshake ever fail during
+this run" a question with an answer.
+
+This also replaces an indirect signal.  Bursts of sdhci power-control
+timeouts on this board had been used as a proxy for stress on the shared
+PMIC power-control path, having been observed to track rail-swing
+amplitude; giving the SD slot a card-detect line removes that noise, so
+the underlying quantity needs measuring directly.
+
+Assisted-by: Claude:claude-fable-5
+(cherry picked from commit 0c4c9cdef4c4c1a0a11edc2698a293afd00a354d)
+---
+ drivers/soc/qcom/spm.c | 32 ++++++++++++++++++++++++++++++++
+ 1 file changed, 32 insertions(+)
+
+diff --git a/drivers/soc/qcom/spm.c b/drivers/soc/qcom/spm.c
+index 3802fcc9d1792..bee43d3c853c7 100644
+--- a/drivers/soc/qcom/spm.c
++++ b/drivers/soc/qcom/spm.c
+@@ -7,6 +7,8 @@
+  */
+ 
+ #include <linux/bitfield.h>
++#include <linux/debugfs.h>
++#include <linux/seq_file.h>
+ #include <linux/delay.h>
+ #include <linux/err.h>
+ #include <linux/init.h>
+@@ -111,6 +113,16 @@ struct spm_driver_data {
+ 	 */
+ 	unsigned int volt_sel;
+ 	unsigned int volt_sel_req;
++	/*
++	 * Counters for the rail handshake, exposed through debugfs.  A failed
++	 * handshake is the one event on this platform that is known to end in
++	 * a silent reset when software then clocks the CPU against a rail that
++	 * did not move, so it must be countable rather than only appearing as
++	 * a rate-limited log line.
++	 */
++	unsigned int vdd_writes;
++	unsigned int vdd_timeouts;
++	struct dentry *debugfs;
+ 	int reg_cpu;
+ 	/*
+ 	 * set_vdd() cannot return a value (it is an smp_call_func_t), so it
+@@ -393,6 +405,7 @@ static int spm_set_voltage_sel(struct regulator_dev *rdev, unsigned int selector
+ 
+ 	drv->volt_sel_req = selector;
+ 	drv->set_vdd_ret = 0;
++	drv->vdd_writes++;
+ 
+ 	if (drv->reg_cpu >= 0) {
+ 		int ret = smp_call_function_single(drv->reg_cpu,
+@@ -428,6 +441,18 @@ static int spm_set_voltage_sel(struct regulator_dev *rdev, unsigned int selector
+ 	return drv->set_vdd_ret;
+ }
+ 
++static int spm_stats_show(struct seq_file *s, void *data)
++{
++	struct spm_driver_data *drv = s->private;
++
++	seq_printf(s, "vdd_writes   %u\n", drv->vdd_writes);
++	seq_printf(s, "vdd_timeouts %u\n", drv->vdd_timeouts);
++	seq_printf(s, "volt_sel     %u (confirmed)\n", drv->volt_sel);
++	seq_printf(s, "volt_sel_req %u (last requested)\n", drv->volt_sel_req);
++	return 0;
++}
++DEFINE_SHOW_ATTRIBUTE(spm_stats);
++
+ static int spm_get_voltage_sel(struct regulator_dev *rdev)
+ {
+ 	struct spm_driver_data *drv = rdev_get_drvdata(rdev);
+@@ -576,6 +601,7 @@ static void smp_set_vdd_v2_1_l2(void *data)
+ 		dev_err_ratelimited(drv->dev, "timeout setting the voltage (%x %x)!\n",
+ 				    pmic_sts & 0xff, vlevel);
+ 		drv->set_vdd_ret = -ETIMEDOUT;
++		drv->vdd_timeouts++;
+ 		return;
+ 	}
+ 
+@@ -658,6 +684,12 @@ static int spm_register_regulator(struct device *dev, struct spm_driver_data *dr
+ 		dev_dbg(dev, "SAW2 L2 regulator (shared rail)\n");
+ 	}
+ 
++	if (IS_ENABLED(CONFIG_DEBUG_FS)) {
++		drv->debugfs = debugfs_create_dir(dev_name(dev), NULL);
++		debugfs_create_file("rail", 0444, drv->debugfs, drv,
++				    &spm_stats_fops);
++	}
++
+ 	ret = linear_range_get_selector_high(drv->reg_data->range,
+ 					     drv->reg_data->init_uV,
+ 					     &drv->volt_sel,
+
+From db6413e727ace331eea78cbdeea9f5edb9339d8e Mon Sep 17 00:00:00 2001
+From: Akash P <akashnoreplay@gmail.com>
+Date: Thu, 8 Oct 2026 18:19:54 +0530
+Subject: [PATCH 11/18] drivers/cpufreq: qcom-cpufreq-nvmem: attach CX
+ performance domain for MSM8974
+
+MSM8974 Krait: attach the rpmpd CX corner as the CPU performance
+domain so the cpu OPP table's required-opps votes VDDCX (HFPLL
+digital + L2 logic sit on CX).
+
+Suggested-by: Marc Lainez <marc.lainez@gmail.com>
+Assisted-by: LLM
+---
+ drivers/cpufreq/qcom-cpufreq-nvmem.c | 8 +++++++-
+ 1 file changed, 7 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/cpufreq/qcom-cpufreq-nvmem.c b/drivers/cpufreq/qcom-cpufreq-nvmem.c
+index 54f8117103c85..543bd59a6eebe 100644
+--- a/drivers/cpufreq/qcom-cpufreq-nvmem.c
++++ b/drivers/cpufreq/qcom-cpufreq-nvmem.c
+@@ -404,6 +404,12 @@ static const struct qcom_cpufreq_match_data match_data_krait = {
+ 	.get_version = qcom_cpufreq_krait_name_version,
+ };
+ 
++static const struct qcom_cpufreq_match_data match_data_msm8974 = {
++	.get_version = qcom_cpufreq_krait_name_version,
++	.pd_names = (const char *[]) { "cx" },
++	.num_pd_names = 1,
++};
++
+ static const struct qcom_cpufreq_match_data match_data_msm8909 = {
+ 	.get_version = qcom_cpufreq_simple_get_version,
+ 	.pd_names = (const char *[]) { "perf" },
+@@ -596,7 +602,7 @@ static const struct of_device_id qcom_cpufreq_match_list[] __initconst __maybe_u
+ 	{ .compatible = "qcom,ipq8074", .data = &match_data_ipq8074 },
+ 	{ .compatible = "qcom,apq8064", .data = &match_data_krait },
+ 	{ .compatible = "qcom,ipq9574", .data = &match_data_kryo },
+-	{ .compatible = "qcom,msm8974", .data = &match_data_krait },
++	{ .compatible = "qcom,msm8974", .data = &match_data_msm8974 },
+ 	{ .compatible = "qcom,msm8960", .data = &match_data_krait },
+ 	{},
+ };
+
+From 680210af5535599bb38852604e3c8142b7250db8 Mon Sep 17 00:00:00 2001
+From: Akash P <akashnoreplay@gmail.com>
+Date: Thu, 8 Oct 2026 18:21:46 +0530
+Subject: [PATCH 12/18] ARM: dts: qcom: msm8974: drive Krait gang rail via L2
+ SAW2 with full DVFS and cooling
+
+- Expose the L2 APCS SAW2 as a regulator (saw_l2_vreg, 350-1275 mV)
+- Wire cpu0-cpu3 to kraitcc clocks, cpu_opp_table, cpu-supply = <&saw_l2_vreg>
+  and CX power domain (power-domains = <&rpmpd MSM8974_VDDCX_AO>)
+- Add full per-speedbin / per-PVS OPP matrix across all frequencies (300 MHz - 2.457 GHz)
+- Disable cpu-spc deep idle to prevent hardware race condition between gang rail
+  voltage transitions and sibling core SPM power collapse
+- Add staged thermal throttling via cpufreq cooling maps
+
+Suggested-by: Marc Lainez <marc.lainez@gmail.com>
+Assisted-by: LLM
+---
+ arch/arm/boot/dts/qcom/qcom-msm8974.dtsi | 968 +++++++++++++++++++++++
+ 1 file changed, 968 insertions(+)
+
+diff --git a/arch/arm/boot/dts/qcom/qcom-msm8974.dtsi b/arch/arm/boot/dts/qcom/qcom-msm8974.dtsi
+index 95be1d2e214f9..20ccb4274c467 100644
+--- a/arch/arm/boot/dts/qcom/qcom-msm8974.dtsi
++++ b/arch/arm/boot/dts/qcom/qcom-msm8974.dtsi
+@@ -7,6 +7,7 @@
+ #include <dt-bindings/clock/qcom,rpmcc.h>
+ #include <dt-bindings/gpio/gpio.h>
+ #include <dt-bindings/interconnect/qcom,msm8974.h>
++#include <dt-bindings/thermal/thermal.h>
+ #include <dt-bindings/interrupt-controller/arm-gic.h>
+ #include <dt-bindings/power/qcom-rpmpd.h>
+ #include <dt-bindings/reset/qcom,gcc-msm8974.h>
+@@ -45,7 +46,14 @@
+ 			next-level-cache = <&l2>;
+ 			qcom,acc = <&acc0>;
+ 			qcom,saw = <&saw0>;
++			clocks = <&kraitcc 0>;
++			clock-names = "cpu";
++			operating-points-v2 = <&cpu_opp_table>;
++			cpu-supply = <&saw_l2_vreg>;
++			power-domains = <&rpmpd MSM8974_VDDCX_AO>;
++			power-domain-names = "cx";
+ 			cpu-idle-states = <&cpu_spc>;
++			#cooling-cells = <2>;
+ 		};
+ 
+ 		cpu1: cpu@1 {
+@@ -56,7 +64,14 @@
+ 			next-level-cache = <&l2>;
+ 			qcom,acc = <&acc1>;
+ 			qcom,saw = <&saw1>;
++			clocks = <&kraitcc 1>;
++			clock-names = "cpu";
++			operating-points-v2 = <&cpu_opp_table>;
++			cpu-supply = <&saw_l2_vreg>;
++			power-domains = <&rpmpd MSM8974_VDDCX_AO>;
++			power-domain-names = "cx";
+ 			cpu-idle-states = <&cpu_spc>;
++			#cooling-cells = <2>;
+ 		};
+ 
+ 		cpu2: cpu@2 {
+@@ -67,7 +82,14 @@
+ 			next-level-cache = <&l2>;
+ 			qcom,acc = <&acc2>;
+ 			qcom,saw = <&saw2>;
++			clocks = <&kraitcc 2>;
++			clock-names = "cpu";
++			operating-points-v2 = <&cpu_opp_table>;
++			cpu-supply = <&saw_l2_vreg>;
++			power-domains = <&rpmpd MSM8974_VDDCX_AO>;
++			power-domain-names = "cx";
+ 			cpu-idle-states = <&cpu_spc>;
++			#cooling-cells = <2>;
+ 		};
+ 
+ 		cpu3: cpu@3 {
+@@ -78,7 +100,14 @@
+ 			next-level-cache = <&l2>;
+ 			qcom,acc = <&acc3>;
+ 			qcom,saw = <&saw3>;
++			clocks = <&kraitcc 3>;
++			clock-names = "cpu";
++			operating-points-v2 = <&cpu_opp_table>;
++			cpu-supply = <&saw_l2_vreg>;
++			power-domains = <&rpmpd MSM8974_VDDCX_AO>;
++			power-domain-names = "cx";
+ 			cpu-idle-states = <&cpu_spc>;
++			#cooling-cells = <2>;
+ 		};
+ 
+ 		l2: l2-cache {
+@@ -89,12 +118,26 @@
+ 		};
+ 
+ 		idle-states {
++			/*
++			 * Deep per-core power-collapse is DISABLED (WFI-only idle)
++			 * as the interim fix for the DVFS-transition silent PS_HOLD
++			 * reset: a core running the SPM power-collapse sequence
++			 * concurrently with an L2 gang-rail voltage write corrupts
++			 * the shared SAW/rail.  Even with the write made
++			 * preemption-safe, another core collapsing during the write
++			 * still triggers it, so free DVFS needs cpu-spc off here.
++			 * Tradeoff: higher idle power (cores clock-gate at WFI, do
++			 * not power-collapse).  The power-optimal fix is to
++			 * coordinate collapse against the gang-rail write instead of
++			 * disabling it - tracked as the last DVFS item.
++			 */
+ 			cpu_spc: cpu-spc {
+ 				compatible = "qcom,idle-state-spc",
+ 						"arm,idle-state";
+ 				entry-latency-us = <150>;
+ 				exit-latency-us = <200>;
+ 				min-residency-us = <2000>;
++				status = "disabled";
+ 			};
+ 		};
+ 	};
+@@ -387,6 +430,25 @@
+ 		saw_l2: power-manager@f9012000 {
+ 			compatible = "qcom,msm8974-saw2-v2.1-l2", "qcom,saw2";
+ 			reg = <0xf9012000 0x1000>;
++
++			/*
++			 * D3: the L2 SAW2 drives the shared Krait gang rail. The spm
++			 * driver registers this child as a regulator; the CPU OPPs
++			 * reference it via cpu-supply so opp-microvolt scales the rail.
++			 */
++			saw_l2_vreg: regulator {
++				regulator-min-microvolt = <350000>;
++				regulator-max-microvolt = <1275000>;
++			};
++		};
++
++		hfpll_l2: clock@f9016000 {
++			compatible = "qcom,msm8974-hfpll", "qcom,hfpll";
++			reg = <0xf9016000 0x30>;
++			clocks = <&xo_board>;
++			clock-names = "xo";
++			#clock-cells = <0>;
++			clock-output-names = "hfpll_l2";
+ 		};
+ 
+ 		watchdog@f9017000 {
+@@ -496,6 +558,42 @@
+ 			reg = <0xf90b9000 0x1000>, <0xf9009000 0x1000>;
+ 		};
+ 
++		hfpll0: clock@f908a000 {
++			compatible = "qcom,msm8974-hfpll", "qcom,hfpll";
++			reg = <0xf908a000 0x30>;
++			clocks = <&xo_board>;
++			clock-names = "xo";
++			#clock-cells = <0>;
++			clock-output-names = "hfpll0";
++		};
++
++		hfpll1: clock@f909a000 {
++			compatible = "qcom,msm8974-hfpll", "qcom,hfpll";
++			reg = <0xf909a000 0x30>;
++			clocks = <&xo_board>;
++			clock-names = "xo";
++			#clock-cells = <0>;
++			clock-output-names = "hfpll1";
++		};
++
++		hfpll2: clock@f90aa000 {
++			compatible = "qcom,msm8974-hfpll", "qcom,hfpll";
++			reg = <0xf90aa000 0x30>;
++			clocks = <&xo_board>;
++			clock-names = "xo";
++			#clock-cells = <0>;
++			clock-output-names = "hfpll2";
++		};
++
++		hfpll3: clock@f90ba000 {
++			compatible = "qcom,msm8974-hfpll", "qcom,hfpll";
++			reg = <0xf90ba000 0x30>;
++			clocks = <&xo_board>;
++			clock-names = "xo";
++			#clock-cells = <0>;
++			clock-output-names = "hfpll3";
++		};
++
+ 		sdhc_1: mmc@f9824900 {
+ 			compatible = "qcom,msm8974-sdhci", "qcom,sdhci-msm-v4";
+ 			reg = <0xf9824900 0x11c>, <0xf9824000 0x800>;
+@@ -1256,6 +1354,17 @@
+ 			reg = <0xfc4ab000 0x4>;
+ 		};
+ 
++		qfprom_speedbin: efuse@fc4b80b0 {
++			compatible = "qcom,msm8974-qfprom", "qcom,qfprom";
++			reg = <0xfc4b80b0 0x8>;
++			#address-cells = <1>;
++			#size-cells = <1>;
++
++			speedbin_efuse: speedbin@0 {
++				reg = <0x0 0x8>;
++			};
++		};
++
+ 		qfprom: efuse@fc4bc000 {
+ 			compatible = "qcom,msm8974-qfprom", "qcom,qfprom";
+ 			reg = <0xfc4bc000 0x2100>;
+@@ -2277,12 +2386,36 @@
+ 					hysteresis = <2000>;
+ 					type = "passive";
+ 				};
++				cpu_hot0: trip2 {
++					temperature = <88000>;
++					hysteresis = <4000>;
++					type = "passive";
++				};
+ 				cpu_crit0: trip1 {
+ 					temperature = <110000>;
+ 					hysteresis = <2000>;
+ 					type = "critical";
+ 				};
+ 			};
++
++			cooling-maps {
++				/*
++				 * Staged throttling.  Warm trip: work within the high
++				 * operating points (states 0-7 = 2265.6..1036.8 MHz).
++				 * Hot trip: floor the cap at state 8 (960 MHz) - the
++				 * operating point this board has run for days at 90 C
++				 * under full load; the fast/lean corners above it are
++				 * not validated at that temperature.
++				 */
++				map0 {
++					trip = <&cpu_alert0>;
++					cooling-device = <&cpu0 0 7>;
++				};
++				map1 {
++					trip = <&cpu_hot0>;
++					cooling-device = <&cpu0 8 THERMAL_NO_LIMIT>;
++				};
++			};
+ 		};
+ 
+ 		cpu1-thermal {
+@@ -2297,12 +2430,36 @@
+ 					hysteresis = <2000>;
+ 					type = "passive";
+ 				};
++				cpu_hot1: trip2 {
++					temperature = <88000>;
++					hysteresis = <4000>;
++					type = "passive";
++				};
+ 				cpu_crit1: trip1 {
+ 					temperature = <110000>;
+ 					hysteresis = <2000>;
+ 					type = "critical";
+ 				};
+ 			};
++
++			cooling-maps {
++				/*
++				 * Staged throttling.  Warm trip: work within the high
++				 * operating points (states 0-7 = 2265.6..1036.8 MHz).
++				 * Hot trip: floor the cap at state 8 (960 MHz) - the
++				 * operating point this board has run for days at 90 C
++				 * under full load; the fast/lean corners above it are
++				 * not validated at that temperature.
++				 */
++				map0 {
++					trip = <&cpu_alert1>;
++					cooling-device = <&cpu1 0 7>;
++				};
++				map1 {
++					trip = <&cpu_hot1>;
++					cooling-device = <&cpu1 8 THERMAL_NO_LIMIT>;
++				};
++			};
+ 		};
+ 
+ 		cpu2-thermal {
+@@ -2317,12 +2474,36 @@
+ 					hysteresis = <2000>;
+ 					type = "passive";
+ 				};
++				cpu_hot2: trip2 {
++					temperature = <88000>;
++					hysteresis = <4000>;
++					type = "passive";
++				};
+ 				cpu_crit2: trip1 {
+ 					temperature = <110000>;
+ 					hysteresis = <2000>;
+ 					type = "critical";
+ 				};
+ 			};
++
++			cooling-maps {
++				/*
++				 * Staged throttling.  Warm trip: work within the high
++				 * operating points (states 0-7 = 2265.6..1036.8 MHz).
++				 * Hot trip: floor the cap at state 8 (960 MHz) - the
++				 * operating point this board has run for days at 90 C
++				 * under full load; the fast/lean corners above it are
++				 * not validated at that temperature.
++				 */
++				map0 {
++					trip = <&cpu_alert2>;
++					cooling-device = <&cpu2 0 7>;
++				};
++				map1 {
++					trip = <&cpu_hot2>;
++					cooling-device = <&cpu2 8 THERMAL_NO_LIMIT>;
++				};
++			};
+ 		};
+ 
+ 		cpu3-thermal {
+@@ -2337,12 +2518,36 @@
+ 					hysteresis = <2000>;
+ 					type = "passive";
+ 				};
++				cpu_hot3: trip2 {
++					temperature = <88000>;
++					hysteresis = <4000>;
++					type = "passive";
++				};
+ 				cpu_crit3: trip1 {
+ 					temperature = <110000>;
+ 					hysteresis = <2000>;
+ 					type = "critical";
+ 				};
+ 			};
++
++			cooling-maps {
++				/*
++				 * Staged throttling.  Warm trip: work within the high
++				 * operating points (states 0-7 = 2265.6..1036.8 MHz).
++				 * Hot trip: floor the cap at state 8 (960 MHz) - the
++				 * operating point this board has run for days at 90 C
++				 * under full load; the fast/lean corners above it are
++				 * not validated at that temperature.
++				 */
++				map0 {
++					trip = <&cpu_alert3>;
++					cooling-device = <&cpu3 0 7>;
++				};
++				map1 {
++					trip = <&cpu_hot3>;
++					cooling-device = <&cpu3 8 THERMAL_NO_LIMIT>;
++				};
++			};
+ 		};
+ 
+ 		q6-dsp-thermal {
+@@ -2436,6 +2641,769 @@
+ 		};
+ 	};
+ 
++	cpu_opp_table: opp-table-cpu {
++		compatible = "operating-points-v2-krait-cpu";
++		nvmem-cells = <&speedbin_efuse>;
++		nvmem-cell-names = "speedbin";
++
++		/*
++		 * D3 (CP4): the Krait APC/L2 gang rail is now driven by the L2
++		 * SAW2 (cpu-supply = <&saw_l2_vreg>), so every OPP carries its
++		 * per-speedbin opp-microvolt (triplet <min target max>, max
++		 * 1275000). Frequencies stay capped at the 960 MHz boot rate -
++		 * one variable vs D2: add voltage, not the higher OPPs. CX
++		 * corner stays pinned super_turbo via required-opps.
++		 */
++		opp-300000000 {
++			opp-hz = /bits/ 64 <300000000>;
++			required-opps = <&rpmpd_opp_super_turbo>;
++			opp-supported-hw = <0xf>;
++			opp-microvolt = <800000 800000 1275000>;
++			opp-microvolt-speed1-pvs0-v0 = <775000 775000 1275000>;
++			opp-microvolt-speed1-pvs1-v0 = <775000 775000 1275000>;
++			opp-microvolt-speed1-pvs2-v0 = <750000 750000 1275000>;
++			opp-microvolt-speed1-pvs3-v0 = <750000 750000 1275000>;
++			opp-microvolt-speed1-pvs4-v0 = <750000 750000 1275000>;
++			opp-microvolt-speed1-pvs5-v0 = <725000 725000 1275000>;
++			opp-microvolt-speed1-pvs6-v0 = <725000 725000 1275000>;
++			opp-microvolt-speed3-pvs0-v0 = <800000 800000 1275000>;
++			opp-microvolt-speed3-pvs1-v0 = <800000 800000 1275000>;
++			opp-microvolt-speed3-pvs2-v0 = <775000 775000 1275000>;
++			opp-microvolt-speed3-pvs3-v0 = <775000 775000 1275000>;
++			opp-microvolt-speed3-pvs4-v0 = <775000 775000 1275000>;
++			opp-microvolt-speed3-pvs5-v0 = <750000 750000 1275000>;
++			opp-microvolt-speed3-pvs6-v0 = <750000 750000 1275000>;
++			opp-microvolt-speed1-pvs0-v1 = <800000 800000 1275000>;
++			opp-microvolt-speed1-pvs1-v1 = <800000 800000 1275000>;
++			opp-microvolt-speed1-pvs2-v1 = <800000 800000 1275000>;
++			opp-microvolt-speed1-pvs3-v1 = <800000 800000 1275000>;
++			opp-microvolt-speed1-pvs4-v1 = <800000 800000 1275000>;
++			opp-microvolt-speed1-pvs5-v1 = <800000 800000 1275000>;
++			opp-microvolt-speed1-pvs6-v1 = <800000 800000 1275000>;
++			opp-microvolt-speed1-pvs7-v1 = <800000 800000 1275000>;
++			opp-microvolt-speed1-pvs8-v1 = <800000 800000 1275000>;
++			opp-microvolt-speed1-pvs9-v1 = <800000 800000 1275000>;
++			opp-microvolt-speed1-pvs10-v1 = <800000 800000 1275000>;
++			opp-microvolt-speed1-pvs11-v1 = <800000 800000 1275000>;
++			opp-microvolt-speed1-pvs12-v1 = <800000 800000 1275000>;
++			opp-microvolt-speed1-pvs13-v1 = <800000 800000 1275000>;
++			opp-microvolt-speed1-pvs14-v1 = <800000 800000 1275000>;
++			opp-microvolt-speed1-pvs15-v1 = <800000 800000 1275000>;
++			opp-microvolt-speed3-pvs0-v1 = <800000 800000 1275000>;
++			opp-microvolt-speed3-pvs1-v1 = <800000 800000 1275000>;
++			opp-microvolt-speed3-pvs2-v1 = <800000 800000 1275000>;
++			opp-microvolt-speed3-pvs3-v1 = <800000 800000 1275000>;
++			opp-microvolt-speed3-pvs4-v1 = <800000 800000 1275000>;
++			opp-microvolt-speed3-pvs5-v1 = <800000 800000 1275000>;
++			opp-microvolt-speed3-pvs6-v1 = <775000 775000 1275000>;
++			opp-microvolt-speed3-pvs7-v1 = <775000 775000 1275000>;
++			opp-microvolt-speed3-pvs8-v1 = <775000 775000 1275000>;
++			opp-microvolt-speed3-pvs9-v1 = <775000 775000 1275000>;
++			opp-microvolt-speed3-pvs10-v1 = <775000 775000 1275000>;
++			opp-microvolt-speed3-pvs11-v1 = <775000 775000 1275000>;
++			opp-microvolt-speed3-pvs12-v1 = <775000 775000 1275000>;
++			opp-microvolt-speed3-pvs13-v1 = <775000 775000 1275000>;
++			opp-microvolt-speed3-pvs14-v1 = <750000 750000 1275000>;
++			opp-microvolt-speed3-pvs15-v1 = <750000 750000 1275000>;
++		};
++
++		opp-422400000 {
++			opp-hz = /bits/ 64 <422400000>;
++			required-opps = <&rpmpd_opp_super_turbo>;
++			opp-supported-hw = <0xf>;
++			opp-microvolt = <820000 820000 1275000>;
++			opp-microvolt-speed1-pvs0-v0 = <775000 775000 1275000>;
++			opp-microvolt-speed1-pvs1-v0 = <775000 775000 1275000>;
++			opp-microvolt-speed1-pvs2-v0 = <750000 750000 1275000>;
++			opp-microvolt-speed1-pvs3-v0 = <750000 750000 1275000>;
++			opp-microvolt-speed1-pvs4-v0 = <750000 750000 1275000>;
++			opp-microvolt-speed1-pvs5-v0 = <725000 725000 1275000>;
++			opp-microvolt-speed1-pvs6-v0 = <725000 725000 1275000>;
++			opp-microvolt-speed3-pvs0-v0 = <800000 800000 1275000>;
++			opp-microvolt-speed3-pvs1-v0 = <800000 800000 1275000>;
++			opp-microvolt-speed3-pvs2-v0 = <775000 775000 1275000>;
++			opp-microvolt-speed3-pvs3-v0 = <775000 775000 1275000>;
++			opp-microvolt-speed3-pvs4-v0 = <775000 775000 1275000>;
++			opp-microvolt-speed3-pvs5-v0 = <750000 750000 1275000>;
++			opp-microvolt-speed3-pvs6-v0 = <750000 750000 1275000>;
++			opp-microvolt-speed1-pvs0-v1 = <820000 820000 1275000>;
++			opp-microvolt-speed1-pvs1-v1 = <810000 810000 1275000>;
++			opp-microvolt-speed1-pvs2-v1 = <800000 800000 1275000>;
++			opp-microvolt-speed1-pvs3-v1 = <800000 800000 1275000>;
++			opp-microvolt-speed1-pvs4-v1 = <800000 800000 1275000>;
++			opp-microvolt-speed1-pvs5-v1 = <800000 800000 1275000>;
++			opp-microvolt-speed1-pvs6-v1 = <800000 800000 1275000>;
++			opp-microvolt-speed1-pvs7-v1 = <800000 800000 1275000>;
++			opp-microvolt-speed1-pvs8-v1 = <800000 800000 1275000>;
++			opp-microvolt-speed1-pvs9-v1 = <800000 800000 1275000>;
++			opp-microvolt-speed1-pvs10-v1 = <800000 800000 1275000>;
++			opp-microvolt-speed1-pvs11-v1 = <800000 800000 1275000>;
++			opp-microvolt-speed1-pvs12-v1 = <800000 800000 1275000>;
++			opp-microvolt-speed1-pvs13-v1 = <800000 800000 1275000>;
++			opp-microvolt-speed1-pvs14-v1 = <800000 800000 1275000>;
++			opp-microvolt-speed1-pvs15-v1 = <800000 800000 1275000>;
++			opp-microvolt-speed3-pvs0-v1 = <800000 800000 1275000>;
++			opp-microvolt-speed3-pvs1-v1 = <800000 800000 1275000>;
++			opp-microvolt-speed3-pvs2-v1 = <800000 800000 1275000>;
++			opp-microvolt-speed3-pvs3-v1 = <800000 800000 1275000>;
++			opp-microvolt-speed3-pvs4-v1 = <800000 800000 1275000>;
++			opp-microvolt-speed3-pvs5-v1 = <800000 800000 1275000>;
++			opp-microvolt-speed3-pvs6-v1 = <775000 775000 1275000>;
++			opp-microvolt-speed3-pvs7-v1 = <775000 775000 1275000>;
++			opp-microvolt-speed3-pvs8-v1 = <775000 775000 1275000>;
++			opp-microvolt-speed3-pvs9-v1 = <775000 775000 1275000>;
++			opp-microvolt-speed3-pvs10-v1 = <775000 775000 1275000>;
++			opp-microvolt-speed3-pvs11-v1 = <775000 775000 1275000>;
++			opp-microvolt-speed3-pvs12-v1 = <775000 775000 1275000>;
++			opp-microvolt-speed3-pvs13-v1 = <775000 775000 1275000>;
++			opp-microvolt-speed3-pvs14-v1 = <750000 750000 1275000>;
++			opp-microvolt-speed3-pvs15-v1 = <750000 750000 1275000>;
++		};
++
++		opp-652800000 {
++			opp-hz = /bits/ 64 <652800000>;
++			required-opps = <&rpmpd_opp_super_turbo>;
++			opp-supported-hw = <0xf>;
++			opp-microvolt = <850000 850000 1275000>;
++			opp-microvolt-speed1-pvs0-v0 = <800000 800000 1275000>;
++			opp-microvolt-speed1-pvs1-v0 = <785000 785000 1275000>;
++			opp-microvolt-speed1-pvs2-v0 = <770000 770000 1275000>;
++			opp-microvolt-speed1-pvs3-v0 = <755000 755000 1275000>;
++			opp-microvolt-speed1-pvs4-v0 = <750000 750000 1275000>;
++			opp-microvolt-speed1-pvs5-v0 = <735000 735000 1275000>;
++			opp-microvolt-speed1-pvs6-v0 = <725000 725000 1275000>;
++			opp-microvolt-speed3-pvs0-v0 = <810000 810000 1275000>;
++			opp-microvolt-speed3-pvs1-v0 = <800000 800000 1275000>;
++			opp-microvolt-speed3-pvs2-v0 = <775000 775000 1275000>;
++			opp-microvolt-speed3-pvs3-v0 = <775000 775000 1275000>;
++			opp-microvolt-speed3-pvs4-v0 = <775000 775000 1275000>;
++			opp-microvolt-speed3-pvs5-v0 = <750000 750000 1275000>;
++			opp-microvolt-speed3-pvs6-v0 = <750000 750000 1275000>;
++			opp-microvolt-speed1-pvs0-v1 = <850000 850000 1275000>;
++			opp-microvolt-speed1-pvs1-v1 = <840000 840000 1275000>;
++			opp-microvolt-speed1-pvs2-v1 = <830000 830000 1275000>;
++			opp-microvolt-speed1-pvs3-v1 = <820000 820000 1275000>;
++			opp-microvolt-speed1-pvs4-v1 = <810000 810000 1275000>;
++			opp-microvolt-speed1-pvs5-v1 = <800000 800000 1275000>;
++			opp-microvolt-speed1-pvs6-v1 = <820000 820000 1275000>;
++			opp-microvolt-speed1-pvs7-v1 = <810000 810000 1275000>;
++			opp-microvolt-speed1-pvs8-v1 = <800000 800000 1275000>;
++			opp-microvolt-speed1-pvs9-v1 = <800000 800000 1275000>;
++			opp-microvolt-speed1-pvs10-v1 = <800000 800000 1275000>;
++			opp-microvolt-speed1-pvs11-v1 = <800000 800000 1275000>;
++			opp-microvolt-speed1-pvs12-v1 = <800000 800000 1275000>;
++			opp-microvolt-speed1-pvs13-v1 = <800000 800000 1275000>;
++			opp-microvolt-speed1-pvs14-v1 = <800000 800000 1275000>;
++			opp-microvolt-speed1-pvs15-v1 = <800000 800000 1275000>;
++			opp-microvolt-speed3-pvs0-v1 = <830000 830000 1275000>;
++			opp-microvolt-speed3-pvs1-v1 = <820000 820000 1275000>;
++			opp-microvolt-speed3-pvs2-v1 = <810000 810000 1275000>;
++			opp-microvolt-speed3-pvs3-v1 = <800000 800000 1275000>;
++			opp-microvolt-speed3-pvs4-v1 = <800000 800000 1275000>;
++			opp-microvolt-speed3-pvs5-v1 = <800000 800000 1275000>;
++			opp-microvolt-speed3-pvs6-v1 = <775000 775000 1275000>;
++			opp-microvolt-speed3-pvs7-v1 = <775000 775000 1275000>;
++			opp-microvolt-speed3-pvs8-v1 = <775000 775000 1275000>;
++			opp-microvolt-speed3-pvs9-v1 = <775000 775000 1275000>;
++			opp-microvolt-speed3-pvs10-v1 = <775000 775000 1275000>;
++			opp-microvolt-speed3-pvs11-v1 = <775000 775000 1275000>;
++			opp-microvolt-speed3-pvs12-v1 = <775000 775000 1275000>;
++			opp-microvolt-speed3-pvs13-v1 = <775000 775000 1275000>;
++			opp-microvolt-speed3-pvs14-v1 = <750000 750000 1275000>;
++			opp-microvolt-speed3-pvs15-v1 = <750000 750000 1275000>;
++		};
++
++		opp-729600000 {
++			opp-hz = /bits/ 64 <729600000>;
++			required-opps = <&rpmpd_opp_super_turbo>;
++			opp-supported-hw = <0xf>;
++			opp-microvolt = <860000 860000 1275000>;
++			opp-microvolt-speed1-pvs0-v0 = <810000 810000 1275000>;
++			opp-microvolt-speed1-pvs1-v0 = <795000 795000 1275000>;
++			opp-microvolt-speed1-pvs2-v0 = <780000 780000 1275000>;
++			opp-microvolt-speed1-pvs3-v0 = <765000 765000 1275000>;
++			opp-microvolt-speed1-pvs4-v0 = <755000 755000 1275000>;
++			opp-microvolt-speed1-pvs5-v0 = <745000 745000 1275000>;
++			opp-microvolt-speed1-pvs6-v0 = <735000 735000 1275000>;
++			opp-microvolt-speed3-pvs0-v0 = <820000 820000 1275000>;
++			opp-microvolt-speed3-pvs1-v0 = <800000 800000 1275000>;
++			opp-microvolt-speed3-pvs2-v0 = <775000 775000 1275000>;
++			opp-microvolt-speed3-pvs3-v0 = <775000 775000 1275000>;
++			opp-microvolt-speed3-pvs4-v0 = <775000 775000 1275000>;
++			opp-microvolt-speed3-pvs5-v0 = <750000 750000 1275000>;
++			opp-microvolt-speed3-pvs6-v0 = <750000 750000 1275000>;
++			opp-microvolt-speed1-pvs0-v1 = <860000 860000 1275000>;
++			opp-microvolt-speed1-pvs1-v1 = <850000 850000 1275000>;
++			opp-microvolt-speed1-pvs2-v1 = <840000 840000 1275000>;
++			opp-microvolt-speed1-pvs3-v1 = <830000 830000 1275000>;
++			opp-microvolt-speed1-pvs4-v1 = <820000 820000 1275000>;
++			opp-microvolt-speed1-pvs5-v1 = <810000 810000 1275000>;
++			opp-microvolt-speed1-pvs6-v1 = <830000 830000 1275000>;
++			opp-microvolt-speed1-pvs7-v1 = <820000 820000 1275000>;
++			opp-microvolt-speed1-pvs8-v1 = <810000 810000 1275000>;
++			opp-microvolt-speed1-pvs9-v1 = <805000 805000 1275000>;
++			opp-microvolt-speed1-pvs10-v1 = <805000 805000 1275000>;
++			opp-microvolt-speed1-pvs11-v1 = <800000 800000 1275000>;
++			opp-microvolt-speed1-pvs12-v1 = <800000 800000 1275000>;
++			opp-microvolt-speed1-pvs13-v1 = <800000 800000 1275000>;
++			opp-microvolt-speed1-pvs14-v1 = <800000 800000 1275000>;
++			opp-microvolt-speed1-pvs15-v1 = <800000 800000 1275000>;
++			opp-microvolt-speed3-pvs0-v1 = <840000 840000 1275000>;
++			opp-microvolt-speed3-pvs1-v1 = <830000 830000 1275000>;
++			opp-microvolt-speed3-pvs2-v1 = <820000 820000 1275000>;
++			opp-microvolt-speed3-pvs3-v1 = <810000 810000 1275000>;
++			opp-microvolt-speed3-pvs4-v1 = <800000 800000 1275000>;
++			opp-microvolt-speed3-pvs5-v1 = <800000 800000 1275000>;
++			opp-microvolt-speed3-pvs6-v1 = <780000 780000 1275000>;
++			opp-microvolt-speed3-pvs7-v1 = <780000 780000 1275000>;
++			opp-microvolt-speed3-pvs8-v1 = <775000 775000 1275000>;
++			opp-microvolt-speed3-pvs9-v1 = <775000 775000 1275000>;
++			opp-microvolt-speed3-pvs10-v1 = <775000 775000 1275000>;
++			opp-microvolt-speed3-pvs11-v1 = <775000 775000 1275000>;
++			opp-microvolt-speed3-pvs12-v1 = <775000 775000 1275000>;
++			opp-microvolt-speed3-pvs13-v1 = <775000 775000 1275000>;
++			opp-microvolt-speed3-pvs14-v1 = <750000 750000 1275000>;
++			opp-microvolt-speed3-pvs15-v1 = <750000 750000 1275000>;
++		};
++
++		opp-883200000 {
++			opp-hz = /bits/ 64 <883200000>;
++			required-opps = <&rpmpd_opp_super_turbo>;
++			opp-supported-hw = <0xf>;
++			opp-microvolt = <880000 880000 1275000>;
++			opp-microvolt-speed1-pvs0-v0 = <830000 830000 1275000>;
++			opp-microvolt-speed1-pvs1-v0 = <815000 815000 1275000>;
++			opp-microvolt-speed1-pvs2-v0 = <800000 800000 1275000>;
++			opp-microvolt-speed1-pvs3-v0 = <785000 785000 1275000>;
++			opp-microvolt-speed1-pvs4-v0 = <775000 775000 1275000>;
++			opp-microvolt-speed1-pvs5-v0 = <765000 765000 1275000>;
++			opp-microvolt-speed1-pvs6-v0 = <755000 755000 1275000>;
++			opp-microvolt-speed3-pvs0-v0 = <840000 840000 1275000>;
++			opp-microvolt-speed3-pvs1-v0 = <815000 815000 1275000>;
++			opp-microvolt-speed3-pvs2-v0 = <790000 790000 1275000>;
++			opp-microvolt-speed3-pvs3-v0 = <775000 775000 1275000>;
++			opp-microvolt-speed3-pvs4-v0 = <775000 775000 1275000>;
++			opp-microvolt-speed3-pvs5-v0 = <750000 750000 1275000>;
++			opp-microvolt-speed3-pvs6-v0 = <750000 750000 1275000>;
++			opp-microvolt-speed1-pvs0-v1 = <880000 880000 1275000>;
++			opp-microvolt-speed1-pvs1-v1 = <870000 870000 1275000>;
++			opp-microvolt-speed1-pvs2-v1 = <860000 860000 1275000>;
++			opp-microvolt-speed1-pvs3-v1 = <850000 850000 1275000>;
++			opp-microvolt-speed1-pvs4-v1 = <840000 840000 1275000>;
++			opp-microvolt-speed1-pvs5-v1 = <830000 830000 1275000>;
++			opp-microvolt-speed1-pvs6-v1 = <850000 850000 1275000>;
++			opp-microvolt-speed1-pvs7-v1 = <840000 840000 1275000>;
++			opp-microvolt-speed1-pvs8-v1 = <830000 830000 1275000>;
++			opp-microvolt-speed1-pvs9-v1 = <825000 825000 1275000>;
++			opp-microvolt-speed1-pvs10-v1 = <825000 825000 1275000>;
++			opp-microvolt-speed1-pvs11-v1 = <820000 820000 1275000>;
++			opp-microvolt-speed1-pvs12-v1 = <810000 810000 1275000>;
++			opp-microvolt-speed1-pvs13-v1 = <810000 810000 1275000>;
++			opp-microvolt-speed1-pvs14-v1 = <810000 810000 1275000>;
++			opp-microvolt-speed1-pvs15-v1 = <800000 800000 1275000>;
++			opp-microvolt-speed3-pvs0-v1 = <860000 860000 1275000>;
++			opp-microvolt-speed3-pvs1-v1 = <850000 850000 1275000>;
++			opp-microvolt-speed3-pvs2-v1 = <840000 840000 1275000>;
++			opp-microvolt-speed3-pvs3-v1 = <830000 830000 1275000>;
++			opp-microvolt-speed3-pvs4-v1 = <820000 820000 1275000>;
++			opp-microvolt-speed3-pvs5-v1 = <810000 810000 1275000>;
++			opp-microvolt-speed3-pvs6-v1 = <800000 800000 1275000>;
++			opp-microvolt-speed3-pvs7-v1 = <795000 795000 1275000>;
++			opp-microvolt-speed3-pvs8-v1 = <785000 785000 1275000>;
++			opp-microvolt-speed3-pvs9-v1 = <780000 780000 1275000>;
++			opp-microvolt-speed3-pvs10-v1 = <780000 780000 1275000>;
++			opp-microvolt-speed3-pvs11-v1 = <775000 775000 1275000>;
++			opp-microvolt-speed3-pvs12-v1 = <775000 775000 1275000>;
++			opp-microvolt-speed3-pvs13-v1 = <775000 775000 1275000>;
++			opp-microvolt-speed3-pvs14-v1 = <755000 755000 1275000>;
++			opp-microvolt-speed3-pvs15-v1 = <755000 755000 1275000>;
++		};
++
++		opp-960000000 {
++			opp-hz = /bits/ 64 <960000000>;
++			required-opps = <&rpmpd_opp_super_turbo>;
++			opp-supported-hw = <0xf>;
++			opp-microvolt = <890000 890000 1275000>;
++			opp-microvolt-speed1-pvs0-v0 = <840000 840000 1275000>;
++			opp-microvolt-speed1-pvs1-v0 = <825000 825000 1275000>;
++			opp-microvolt-speed1-pvs2-v0 = <810000 810000 1275000>;
++			opp-microvolt-speed1-pvs3-v0 = <795000 795000 1275000>;
++			opp-microvolt-speed1-pvs4-v0 = <785000 785000 1275000>;
++			opp-microvolt-speed1-pvs5-v0 = <775000 775000 1275000>;
++			opp-microvolt-speed1-pvs6-v0 = <765000 765000 1275000>;
++			opp-microvolt-speed3-pvs0-v0 = <850000 850000 1275000>;
++			opp-microvolt-speed3-pvs1-v0 = <825000 825000 1275000>;
++			opp-microvolt-speed3-pvs2-v0 = <800000 800000 1275000>;
++			opp-microvolt-speed3-pvs3-v0 = <780000 780000 1275000>;
++			opp-microvolt-speed3-pvs4-v0 = <775000 775000 1275000>;
++			opp-microvolt-speed3-pvs5-v0 = <750000 750000 1275000>;
++			opp-microvolt-speed3-pvs6-v0 = <750000 750000 1275000>;
++			opp-microvolt-speed1-pvs0-v1 = <890000 890000 1275000>;
++			opp-microvolt-speed1-pvs1-v1 = <880000 880000 1275000>;
++			opp-microvolt-speed1-pvs2-v1 = <870000 870000 1275000>;
++			opp-microvolt-speed1-pvs3-v1 = <860000 860000 1275000>;
++			opp-microvolt-speed1-pvs4-v1 = <850000 850000 1275000>;
++			opp-microvolt-speed1-pvs5-v1 = <840000 840000 1275000>;
++			opp-microvolt-speed1-pvs6-v1 = <860000 860000 1275000>;
++			opp-microvolt-speed1-pvs7-v1 = <850000 850000 1275000>;
++			opp-microvolt-speed1-pvs8-v1 = <840000 840000 1275000>;
++			opp-microvolt-speed1-pvs9-v1 = <835000 835000 1275000>;
++			opp-microvolt-speed1-pvs10-v1 = <835000 835000 1275000>;
++			opp-microvolt-speed1-pvs11-v1 = <830000 830000 1275000>;
++			opp-microvolt-speed1-pvs12-v1 = <820000 820000 1275000>;
++			opp-microvolt-speed1-pvs13-v1 = <820000 820000 1275000>;
++			opp-microvolt-speed1-pvs14-v1 = <810000 810000 1275000>;
++			opp-microvolt-speed1-pvs15-v1 = <800000 800000 1275000>;
++			opp-microvolt-speed3-pvs0-v1 = <870000 870000 1275000>;
++			opp-microvolt-speed3-pvs1-v1 = <860000 860000 1275000>;
++			opp-microvolt-speed3-pvs2-v1 = <850000 850000 1275000>;
++			opp-microvolt-speed3-pvs3-v1 = <840000 840000 1275000>;
++			opp-microvolt-speed3-pvs4-v1 = <830000 830000 1275000>;
++			opp-microvolt-speed3-pvs5-v1 = <820000 820000 1275000>;
++			opp-microvolt-speed3-pvs6-v1 = <810000 810000 1275000>;
++			opp-microvolt-speed3-pvs7-v1 = <805000 805000 1275000>;
++			opp-microvolt-speed3-pvs8-v1 = <795000 795000 1275000>;
++			opp-microvolt-speed3-pvs9-v1 = <790000 790000 1275000>;
++			opp-microvolt-speed3-pvs10-v1 = <785000 785000 1275000>;
++			opp-microvolt-speed3-pvs11-v1 = <780000 780000 1275000>;
++			opp-microvolt-speed3-pvs12-v1 = <780000 780000 1275000>;
++			opp-microvolt-speed3-pvs13-v1 = <775000 775000 1275000>;
++			opp-microvolt-speed3-pvs14-v1 = <765000 765000 1275000>;
++			opp-microvolt-speed3-pvs15-v1 = <760000 760000 1275000>;
++		};
++
++		opp-1036800000 {
++			opp-hz = /bits/ 64 <1036800000>;
++			required-opps = <&rpmpd_opp_super_turbo>;
++			opp-supported-hw = <0xf>;
++			opp-microvolt = <900000 900000 1275000>;
++			opp-microvolt-speed1-pvs0-v0 = <850000 850000 1275000>;
++			opp-microvolt-speed1-pvs1-v0 = <835000 835000 1275000>;
++			opp-microvolt-speed1-pvs2-v0 = <820000 820000 1275000>;
++			opp-microvolt-speed1-pvs3-v0 = <805000 805000 1275000>;
++			opp-microvolt-speed1-pvs4-v0 = <795000 795000 1275000>;
++			opp-microvolt-speed1-pvs5-v0 = <785000 785000 1275000>;
++			opp-microvolt-speed1-pvs6-v0 = <775000 775000 1275000>;
++			opp-microvolt-speed3-pvs0-v0 = <860000 860000 1275000>;
++			opp-microvolt-speed3-pvs1-v0 = <835000 835000 1275000>;
++			opp-microvolt-speed3-pvs2-v0 = <810000 810000 1275000>;
++			opp-microvolt-speed3-pvs3-v0 = <785000 785000 1275000>;
++			opp-microvolt-speed3-pvs4-v0 = <775000 775000 1275000>;
++			opp-microvolt-speed3-pvs5-v0 = <750000 750000 1275000>;
++			opp-microvolt-speed3-pvs6-v0 = <750000 750000 1275000>;
++			opp-microvolt-speed1-pvs0-v1 = <900000 900000 1275000>;
++			opp-microvolt-speed1-pvs1-v1 = <890000 890000 1275000>;
++			opp-microvolt-speed1-pvs2-v1 = <880000 880000 1275000>;
++			opp-microvolt-speed1-pvs3-v1 = <870000 870000 1275000>;
++			opp-microvolt-speed1-pvs4-v1 = <860000 860000 1275000>;
++			opp-microvolt-speed1-pvs5-v1 = <850000 850000 1275000>;
++			opp-microvolt-speed1-pvs6-v1 = <870000 870000 1275000>;
++			opp-microvolt-speed1-pvs7-v1 = <860000 860000 1275000>;
++			opp-microvolt-speed1-pvs8-v1 = <850000 850000 1275000>;
++			opp-microvolt-speed1-pvs9-v1 = <845000 845000 1275000>;
++			opp-microvolt-speed1-pvs10-v1 = <845000 845000 1275000>;
++			opp-microvolt-speed1-pvs11-v1 = <840000 840000 1275000>;
++			opp-microvolt-speed1-pvs12-v1 = <830000 830000 1275000>;
++			opp-microvolt-speed1-pvs13-v1 = <825000 825000 1275000>;
++			opp-microvolt-speed1-pvs14-v1 = <815000 815000 1275000>;
++			opp-microvolt-speed1-pvs15-v1 = <800000 800000 1275000>;
++			opp-microvolt-speed3-pvs0-v1 = <880000 880000 1275000>;
++			opp-microvolt-speed3-pvs1-v1 = <870000 870000 1275000>;
++			opp-microvolt-speed3-pvs2-v1 = <860000 860000 1275000>;
++			opp-microvolt-speed3-pvs3-v1 = <850000 850000 1275000>;
++			opp-microvolt-speed3-pvs4-v1 = <840000 840000 1275000>;
++			opp-microvolt-speed3-pvs5-v1 = <830000 830000 1275000>;
++			opp-microvolt-speed3-pvs6-v1 = <820000 820000 1275000>;
++			opp-microvolt-speed3-pvs7-v1 = <815000 815000 1275000>;
++			opp-microvolt-speed3-pvs8-v1 = <805000 805000 1275000>;
++			opp-microvolt-speed3-pvs9-v1 = <800000 800000 1275000>;
++			opp-microvolt-speed3-pvs10-v1 = <795000 795000 1275000>;
++			opp-microvolt-speed3-pvs11-v1 = <790000 790000 1275000>;
++			opp-microvolt-speed3-pvs12-v1 = <785000 785000 1275000>;
++			opp-microvolt-speed3-pvs13-v1 = <780000 780000 1275000>;
++			opp-microvolt-speed3-pvs14-v1 = <775000 775000 1275000>;
++			opp-microvolt-speed3-pvs15-v1 = <770000 770000 1275000>;
++		};
++
++		opp-1190400000 {
++			opp-hz = /bits/ 64 <1190400000>;
++			required-opps = <&rpmpd_opp_super_turbo>;
++			opp-supported-hw = <0xf>;
++			opp-microvolt = <920000 920000 1275000>;
++			opp-microvolt-speed1-pvs0-v0 = <875000 875000 1275000>;
++			opp-microvolt-speed1-pvs1-v0 = <860000 860000 1275000>;
++			opp-microvolt-speed1-pvs2-v0 = <840000 840000 1275000>;
++			opp-microvolt-speed1-pvs3-v0 = <825000 825000 1275000>;
++			opp-microvolt-speed1-pvs4-v0 = <815000 815000 1275000>;
++			opp-microvolt-speed1-pvs5-v0 = <805000 805000 1275000>;
++			opp-microvolt-speed1-pvs6-v0 = <795000 795000 1275000>;
++			opp-microvolt-speed3-pvs0-v0 = <880000 880000 1275000>;
++			opp-microvolt-speed3-pvs1-v0 = <855000 855000 1275000>;
++			opp-microvolt-speed3-pvs2-v0 = <830000 830000 1275000>;
++			opp-microvolt-speed3-pvs3-v0 = <805000 805000 1275000>;
++			opp-microvolt-speed3-pvs4-v0 = <780000 780000 1275000>;
++			opp-microvolt-speed3-pvs5-v0 = <760000 760000 1275000>;
++			opp-microvolt-speed3-pvs6-v0 = <750000 750000 1275000>;
++			opp-microvolt-speed1-pvs0-v1 = <920000 920000 1275000>;
++			opp-microvolt-speed1-pvs1-v1 = <910000 910000 1275000>;
++			opp-microvolt-speed1-pvs2-v1 = <900000 900000 1275000>;
++			opp-microvolt-speed1-pvs3-v1 = <890000 890000 1275000>;
++			opp-microvolt-speed1-pvs4-v1 = <880000 880000 1275000>;
++			opp-microvolt-speed1-pvs5-v1 = <870000 870000 1275000>;
++			opp-microvolt-speed1-pvs6-v1 = <890000 890000 1275000>;
++			opp-microvolt-speed1-pvs7-v1 = <880000 880000 1275000>;
++			opp-microvolt-speed1-pvs8-v1 = <870000 870000 1275000>;
++			opp-microvolt-speed1-pvs9-v1 = <865000 865000 1275000>;
++			opp-microvolt-speed1-pvs10-v1 = <865000 865000 1275000>;
++			opp-microvolt-speed1-pvs11-v1 = <860000 860000 1275000>;
++			opp-microvolt-speed1-pvs12-v1 = <850000 850000 1275000>;
++			opp-microvolt-speed1-pvs13-v1 = <845000 845000 1275000>;
++			opp-microvolt-speed1-pvs14-v1 = <825000 825000 1275000>;
++			opp-microvolt-speed1-pvs15-v1 = <820000 820000 1275000>;
++			opp-microvolt-speed3-pvs0-v1 = <900000 900000 1275000>;
++			opp-microvolt-speed3-pvs1-v1 = <890000 890000 1275000>;
++			opp-microvolt-speed3-pvs2-v1 = <880000 880000 1275000>;
++			opp-microvolt-speed3-pvs3-v1 = <870000 870000 1275000>;
++			opp-microvolt-speed3-pvs4-v1 = <860000 860000 1275000>;
++			opp-microvolt-speed3-pvs5-v1 = <850000 850000 1275000>;
++			opp-microvolt-speed3-pvs6-v1 = <840000 840000 1275000>;
++			opp-microvolt-speed3-pvs7-v1 = <835000 835000 1275000>;
++			opp-microvolt-speed3-pvs8-v1 = <825000 825000 1275000>;
++			opp-microvolt-speed3-pvs9-v1 = <820000 820000 1275000>;
++			opp-microvolt-speed3-pvs10-v1 = <815000 815000 1275000>;
++			opp-microvolt-speed3-pvs11-v1 = <810000 810000 1275000>;
++			opp-microvolt-speed3-pvs12-v1 = <805000 805000 1275000>;
++			opp-microvolt-speed3-pvs13-v1 = <800000 800000 1275000>;
++			opp-microvolt-speed3-pvs14-v1 = <795000 795000 1275000>;
++			opp-microvolt-speed3-pvs15-v1 = <790000 790000 1275000>;
++		};
++
++		opp-1267200000 {
++			opp-hz = /bits/ 64 <1267200000>;
++			required-opps = <&rpmpd_opp_super_turbo>;
++			opp-supported-hw = <0xf>;
++			opp-microvolt = <930000 930000 1275000>;
++			opp-microvolt-speed1-pvs0-v0 = <890000 890000 1275000>;
++			opp-microvolt-speed1-pvs1-v0 = <870000 870000 1275000>;
++			opp-microvolt-speed1-pvs2-v0 = <850000 850000 1275000>;
++			opp-microvolt-speed1-pvs3-v0 = <835000 835000 1275000>;
++			opp-microvolt-speed1-pvs4-v0 = <825000 825000 1275000>;
++			opp-microvolt-speed1-pvs5-v0 = <815000 815000 1275000>;
++			opp-microvolt-speed1-pvs6-v0 = <805000 805000 1275000>;
++			opp-microvolt-speed3-pvs0-v0 = <890000 890000 1275000>;
++			opp-microvolt-speed3-pvs1-v0 = <865000 865000 1275000>;
++			opp-microvolt-speed3-pvs2-v0 = <840000 840000 1275000>;
++			opp-microvolt-speed3-pvs3-v0 = <815000 815000 1275000>;
++			opp-microvolt-speed3-pvs4-v0 = <790000 790000 1275000>;
++			opp-microvolt-speed3-pvs5-v0 = <770000 770000 1275000>;
++			opp-microvolt-speed3-pvs6-v0 = <755000 755000 1275000>;
++			opp-microvolt-speed1-pvs0-v1 = <930000 930000 1275000>;
++			opp-microvolt-speed1-pvs1-v1 = <920000 920000 1275000>;
++			opp-microvolt-speed1-pvs2-v1 = <910000 910000 1275000>;
++			opp-microvolt-speed1-pvs3-v1 = <900000 900000 1275000>;
++			opp-microvolt-speed1-pvs4-v1 = <890000 890000 1275000>;
++			opp-microvolt-speed1-pvs5-v1 = <880000 880000 1275000>;
++			opp-microvolt-speed1-pvs6-v1 = <900000 900000 1275000>;
++			opp-microvolt-speed1-pvs7-v1 = <890000 890000 1275000>;
++			opp-microvolt-speed1-pvs8-v1 = <880000 880000 1275000>;
++			opp-microvolt-speed1-pvs9-v1 = <875000 875000 1275000>;
++			opp-microvolt-speed1-pvs10-v1 = <875000 875000 1275000>;
++			opp-microvolt-speed1-pvs11-v1 = <870000 870000 1275000>;
++			opp-microvolt-speed1-pvs12-v1 = <860000 860000 1275000>;
++			opp-microvolt-speed1-pvs13-v1 = <855000 855000 1275000>;
++			opp-microvolt-speed1-pvs14-v1 = <835000 835000 1275000>;
++			opp-microvolt-speed1-pvs15-v1 = <830000 830000 1275000>;
++			opp-microvolt-speed3-pvs0-v1 = <910000 910000 1275000>;
++			opp-microvolt-speed3-pvs1-v1 = <900000 900000 1275000>;
++			opp-microvolt-speed3-pvs2-v1 = <890000 890000 1275000>;
++			opp-microvolt-speed3-pvs3-v1 = <880000 880000 1275000>;
++			opp-microvolt-speed3-pvs4-v1 = <870000 870000 1275000>;
++			opp-microvolt-speed3-pvs5-v1 = <860000 860000 1275000>;
++			opp-microvolt-speed3-pvs6-v1 = <850000 850000 1275000>;
++			opp-microvolt-speed3-pvs7-v1 = <845000 845000 1275000>;
++			opp-microvolt-speed3-pvs8-v1 = <835000 835000 1275000>;
++			opp-microvolt-speed3-pvs9-v1 = <830000 830000 1275000>;
++			opp-microvolt-speed3-pvs10-v1 = <825000 825000 1275000>;
++			opp-microvolt-speed3-pvs11-v1 = <820000 820000 1275000>;
++			opp-microvolt-speed3-pvs12-v1 = <815000 815000 1275000>;
++			opp-microvolt-speed3-pvs13-v1 = <810000 810000 1275000>;
++			opp-microvolt-speed3-pvs14-v1 = <805000 805000 1275000>;
++			opp-microvolt-speed3-pvs15-v1 = <800000 800000 1275000>;
++		};
++
++		opp-1497600000 {
++			opp-hz = /bits/ 64 <1497600000>;
++			required-opps = <&rpmpd_opp_super_turbo>;
++			opp-supported-hw = <0xf>;
++			opp-microvolt = <970000 970000 1275000>;
++			opp-microvolt-speed1-pvs0-v0 = <925000 925000 1275000>;
++			opp-microvolt-speed1-pvs1-v0 = <905000 905000 1275000>;
++			opp-microvolt-speed1-pvs2-v0 = <885000 885000 1275000>;
++			opp-microvolt-speed1-pvs3-v0 = <870000 870000 1275000>;
++			opp-microvolt-speed1-pvs4-v0 = <855000 855000 1275000>;
++			opp-microvolt-speed1-pvs5-v0 = <845000 845000 1275000>;
++			opp-microvolt-speed1-pvs6-v0 = <835000 835000 1275000>;
++			opp-microvolt-speed3-pvs0-v0 = <920000 920000 1275000>;
++			opp-microvolt-speed3-pvs1-v0 = <895000 895000 1275000>;
++			opp-microvolt-speed3-pvs2-v0 = <870000 870000 1275000>;
++			opp-microvolt-speed3-pvs3-v0 = <845000 845000 1275000>;
++			opp-microvolt-speed3-pvs4-v0 = <820000 820000 1275000>;
++			opp-microvolt-speed3-pvs5-v0 = <800000 800000 1275000>;
++			opp-microvolt-speed3-pvs6-v0 = <785000 785000 1275000>;
++			opp-microvolt-speed1-pvs0-v1 = <970000 970000 1275000>;
++			opp-microvolt-speed1-pvs1-v1 = <960000 960000 1275000>;
++			opp-microvolt-speed1-pvs2-v1 = <950000 950000 1275000>;
++			opp-microvolt-speed1-pvs3-v1 = <940000 940000 1275000>;
++			opp-microvolt-speed1-pvs4-v1 = <930000 930000 1275000>;
++			opp-microvolt-speed1-pvs5-v1 = <920000 920000 1275000>;
++			opp-microvolt-speed1-pvs6-v1 = <940000 940000 1275000>;
++			opp-microvolt-speed1-pvs7-v1 = <930000 930000 1275000>;
++			opp-microvolt-speed1-pvs8-v1 = <920000 920000 1275000>;
++			opp-microvolt-speed1-pvs9-v1 = <910000 910000 1275000>;
++			opp-microvolt-speed1-pvs10-v1 = <910000 910000 1275000>;
++			opp-microvolt-speed1-pvs11-v1 = <900000 900000 1275000>;
++			opp-microvolt-speed1-pvs12-v1 = <890000 890000 1275000>;
++			opp-microvolt-speed1-pvs13-v1 = <885000 885000 1275000>;
++			opp-microvolt-speed1-pvs14-v1 = <865000 865000 1275000>;
++			opp-microvolt-speed1-pvs15-v1 = <860000 860000 1275000>;
++			opp-microvolt-speed3-pvs0-v1 = <940000 940000 1275000>;
++			opp-microvolt-speed3-pvs1-v1 = <930000 930000 1275000>;
++			opp-microvolt-speed3-pvs2-v1 = <920000 920000 1275000>;
++			opp-microvolt-speed3-pvs3-v1 = <910000 910000 1275000>;
++			opp-microvolt-speed3-pvs4-v1 = <900000 900000 1275000>;
++			opp-microvolt-speed3-pvs5-v1 = <890000 890000 1275000>;
++			opp-microvolt-speed3-pvs6-v1 = <880000 880000 1275000>;
++			opp-microvolt-speed3-pvs7-v1 = <875000 875000 1275000>;
++			opp-microvolt-speed3-pvs8-v1 = <865000 865000 1275000>;
++			opp-microvolt-speed3-pvs9-v1 = <860000 860000 1275000>;
++			opp-microvolt-speed3-pvs10-v1 = <855000 855000 1275000>;
++			opp-microvolt-speed3-pvs11-v1 = <850000 850000 1275000>;
++			opp-microvolt-speed3-pvs12-v1 = <845000 845000 1275000>;
++			opp-microvolt-speed3-pvs13-v1 = <840000 840000 1275000>;
++			opp-microvolt-speed3-pvs14-v1 = <835000 835000 1275000>;
++			opp-microvolt-speed3-pvs15-v1 = <830000 830000 1275000>;
++		};
++
++		opp-1574400000 {
++			opp-hz = /bits/ 64 <1574400000>;
++			required-opps = <&rpmpd_opp_super_turbo>;
++			opp-supported-hw = <0xf>;
++			opp-microvolt = <985000 985000 1275000>;
++			opp-microvolt-speed1-pvs0-v0 = <940000 940000 1275000>;
++			opp-microvolt-speed1-pvs1-v0 = <920000 920000 1275000>;
++			opp-microvolt-speed1-pvs2-v0 = <900000 900000 1275000>;
++			opp-microvolt-speed1-pvs3-v0 = <885000 885000 1275000>;
++			opp-microvolt-speed1-pvs4-v0 = <870000 870000 1275000>;
++			opp-microvolt-speed1-pvs5-v0 = <855000 855000 1275000>;
++			opp-microvolt-speed1-pvs6-v0 = <845000 845000 1275000>;
++			opp-microvolt-speed3-pvs0-v0 = <930000 930000 1275000>;
++			opp-microvolt-speed3-pvs1-v0 = <905000 905000 1275000>;
++			opp-microvolt-speed3-pvs2-v0 = <880000 880000 1275000>;
++			opp-microvolt-speed3-pvs3-v0 = <855000 855000 1275000>;
++			opp-microvolt-speed3-pvs4-v0 = <830000 830000 1275000>;
++			opp-microvolt-speed3-pvs5-v0 = <810000 810000 1275000>;
++			opp-microvolt-speed3-pvs6-v0 = <795000 795000 1275000>;
++			opp-microvolt-speed1-pvs0-v1 = <985000 985000 1275000>;
++			opp-microvolt-speed1-pvs1-v1 = <975000 975000 1275000>;
++			opp-microvolt-speed1-pvs2-v1 = <965000 965000 1275000>;
++			opp-microvolt-speed1-pvs3-v1 = <955000 955000 1275000>;
++			opp-microvolt-speed1-pvs4-v1 = <945000 945000 1275000>;
++			opp-microvolt-speed1-pvs5-v1 = <935000 935000 1275000>;
++			opp-microvolt-speed1-pvs6-v1 = <955000 955000 1275000>;
++			opp-microvolt-speed1-pvs7-v1 = <945000 945000 1275000>;
++			opp-microvolt-speed1-pvs8-v1 = <935000 935000 1275000>;
++			opp-microvolt-speed1-pvs9-v1 = <925000 925000 1275000>;
++			opp-microvolt-speed1-pvs10-v1 = <925000 925000 1275000>;
++			opp-microvolt-speed1-pvs11-v1 = <915000 915000 1275000>;
++			opp-microvolt-speed1-pvs12-v1 = <905000 905000 1275000>;
++			opp-microvolt-speed1-pvs13-v1 = <895000 895000 1275000>;
++			opp-microvolt-speed1-pvs14-v1 = <875000 875000 1275000>;
++			opp-microvolt-speed1-pvs15-v1 = <870000 870000 1275000>;
++			opp-microvolt-speed3-pvs0-v1 = <950000 950000 1275000>;
++			opp-microvolt-speed3-pvs1-v1 = <940000 940000 1275000>;
++			opp-microvolt-speed3-pvs2-v1 = <930000 930000 1275000>;
++			opp-microvolt-speed3-pvs3-v1 = <920000 920000 1275000>;
++			opp-microvolt-speed3-pvs4-v1 = <910000 910000 1275000>;
++			opp-microvolt-speed3-pvs5-v1 = <900000 900000 1275000>;
++			opp-microvolt-speed3-pvs6-v1 = <890000 890000 1275000>;
++			opp-microvolt-speed3-pvs7-v1 = <885000 885000 1275000>;
++			opp-microvolt-speed3-pvs8-v1 = <875000 875000 1275000>;
++			opp-microvolt-speed3-pvs9-v1 = <870000 870000 1275000>;
++			opp-microvolt-speed3-pvs10-v1 = <865000 865000 1275000>;
++			opp-microvolt-speed3-pvs11-v1 = <860000 860000 1275000>;
++			opp-microvolt-speed3-pvs12-v1 = <855000 855000 1275000>;
++			opp-microvolt-speed3-pvs13-v1 = <850000 850000 1275000>;
++			opp-microvolt-speed3-pvs14-v1 = <845000 845000 1275000>;
++			opp-microvolt-speed3-pvs15-v1 = <840000 840000 1275000>;
++		};
++
++		opp-1728000000 {
++			opp-hz = /bits/ 64 <1728000000>;
++			required-opps = <&rpmpd_opp_super_turbo>;
++			opp-supported-hw = <0xf>;
++			opp-microvolt = <1015000 1015000 1275000>;
++			opp-microvolt-speed1-pvs0-v0 = <970000 970000 1275000>;
++			opp-microvolt-speed1-pvs1-v0 = <950000 950000 1275000>;
++			opp-microvolt-speed1-pvs2-v0 = <930000 930000 1275000>;
++			opp-microvolt-speed1-pvs3-v0 = <910000 910000 1275000>;
++			opp-microvolt-speed1-pvs4-v0 = <895000 895000 1275000>;
++			opp-microvolt-speed1-pvs5-v0 = <875000 875000 1275000>;
++			opp-microvolt-speed1-pvs6-v0 = <860000 860000 1275000>;
++			opp-microvolt-speed3-pvs0-v0 = <960000 960000 1275000>;
++			opp-microvolt-speed3-pvs1-v0 = <935000 935000 1275000>;
++			opp-microvolt-speed3-pvs2-v0 = <910000 910000 1275000>;
++			opp-microvolt-speed3-pvs3-v0 = <885000 885000 1275000>;
++			opp-microvolt-speed3-pvs4-v0 = <860000 860000 1275000>;
++			opp-microvolt-speed3-pvs5-v0 = <835000 835000 1275000>;
++			opp-microvolt-speed3-pvs6-v0 = <815000 815000 1275000>;
++			opp-microvolt-speed1-pvs0-v1 = <1015000 1015000 1275000>;
++			opp-microvolt-speed1-pvs1-v1 = <1005000 1005000 1275000>;
++			opp-microvolt-speed1-pvs2-v1 = <995000 995000 1275000>;
++			opp-microvolt-speed1-pvs3-v1 = <985000 985000 1275000>;
++			opp-microvolt-speed1-pvs4-v1 = <975000 975000 1275000>;
++			opp-microvolt-speed1-pvs5-v1 = <965000 965000 1275000>;
++			opp-microvolt-speed1-pvs6-v1 = <985000 985000 1275000>;
++			opp-microvolt-speed1-pvs7-v1 = <975000 975000 1275000>;
++			opp-microvolt-speed1-pvs8-v1 = <965000 965000 1275000>;
++			opp-microvolt-speed1-pvs9-v1 = <955000 955000 1275000>;
++			opp-microvolt-speed1-pvs10-v1 = <955000 955000 1275000>;
++			opp-microvolt-speed1-pvs11-v1 = <945000 945000 1275000>;
++			opp-microvolt-speed1-pvs12-v1 = <935000 935000 1275000>;
++			opp-microvolt-speed1-pvs13-v1 = <925000 925000 1275000>;
++			opp-microvolt-speed1-pvs14-v1 = <895000 895000 1275000>;
++			opp-microvolt-speed1-pvs15-v1 = <890000 890000 1275000>;
++			opp-microvolt-speed3-pvs0-v1 = <980000 980000 1275000>;
++			opp-microvolt-speed3-pvs1-v1 = <970000 970000 1275000>;
++			opp-microvolt-speed3-pvs2-v1 = <960000 960000 1275000>;
++			opp-microvolt-speed3-pvs3-v1 = <950000 950000 1275000>;
++			opp-microvolt-speed3-pvs4-v1 = <940000 940000 1275000>;
++			opp-microvolt-speed3-pvs5-v1 = <930000 930000 1275000>;
++			opp-microvolt-speed3-pvs6-v1 = <920000 920000 1275000>;
++			opp-microvolt-speed3-pvs7-v1 = <910000 910000 1275000>;
++			opp-microvolt-speed3-pvs8-v1 = <900000 900000 1275000>;
++			opp-microvolt-speed3-pvs9-v1 = <890000 890000 1275000>;
++			opp-microvolt-speed3-pvs10-v1 = <885000 885000 1275000>;
++			opp-microvolt-speed3-pvs11-v1 = <880000 880000 1275000>;
++			opp-microvolt-speed3-pvs12-v1 = <875000 875000 1275000>;
++			opp-microvolt-speed3-pvs13-v1 = <870000 870000 1275000>;
++			opp-microvolt-speed3-pvs14-v1 = <865000 865000 1275000>;
++			opp-microvolt-speed3-pvs15-v1 = <860000 860000 1275000>;
++		};
++
++		opp-1958400000 {
++			opp-hz = /bits/ 64 <1958400000>;
++			required-opps = <&rpmpd_opp_super_turbo>;
++			opp-supported-hw = <0xf>;
++			opp-microvolt = <1060000 1060000 1275000>;
++			opp-microvolt-speed1-pvs0-v0 = <1015000 1015000 1275000>;
++			opp-microvolt-speed1-pvs1-v0 = <995000 995000 1275000>;
++			opp-microvolt-speed1-pvs2-v0 = <970000 970000 1275000>;
++			opp-microvolt-speed1-pvs3-v0 = <945000 945000 1275000>;
++			opp-microvolt-speed1-pvs4-v0 = <925000 925000 1275000>;
++			opp-microvolt-speed1-pvs5-v0 = <905000 905000 1275000>;
++			opp-microvolt-speed1-pvs6-v0 = <890000 890000 1275000>;
++			opp-microvolt-speed3-pvs0-v0 = <1005000 1005000 1275000>;
++			opp-microvolt-speed3-pvs1-v0 = <980000 980000 1275000>;
++			opp-microvolt-speed3-pvs2-v0 = <955000 955000 1275000>;
++			opp-microvolt-speed3-pvs3-v0 = <930000 930000 1275000>;
++			opp-microvolt-speed3-pvs4-v0 = <905000 905000 1275000>;
++			opp-microvolt-speed3-pvs5-v0 = <880000 880000 1275000>;
++			opp-microvolt-speed3-pvs6-v0 = <855000 855000 1275000>;
++			opp-microvolt-speed1-pvs0-v1 = <1060000 1060000 1275000>;
++			opp-microvolt-speed1-pvs1-v1 = <1050000 1050000 1275000>;
++			opp-microvolt-speed1-pvs2-v1 = <1040000 1040000 1275000>;
++			opp-microvolt-speed1-pvs3-v1 = <1030000 1030000 1275000>;
++			opp-microvolt-speed1-pvs4-v1 = <1020000 1020000 1275000>;
++			opp-microvolt-speed1-pvs5-v1 = <1010000 1010000 1275000>;
++			opp-microvolt-speed1-pvs6-v1 = <1030000 1030000 1275000>;
++			opp-microvolt-speed1-pvs7-v1 = <1020000 1020000 1275000>;
++			opp-microvolt-speed1-pvs8-v1 = <1010000 1010000 1275000>;
++			opp-microvolt-speed1-pvs9-v1 = <1000000 1000000 1275000>;
++			opp-microvolt-speed1-pvs10-v1 = <1000000 1000000 1275000>;
++			opp-microvolt-speed1-pvs11-v1 = <990000 990000 1275000>;
++			opp-microvolt-speed1-pvs12-v1 = <980000 980000 1275000>;
++			opp-microvolt-speed1-pvs13-v1 = <970000 970000 1275000>;
++			opp-microvolt-speed1-pvs14-v1 = <930000 930000 1275000>;
++			opp-microvolt-speed1-pvs15-v1 = <920000 920000 1275000>;
++			opp-microvolt-speed3-pvs0-v1 = <1025000 1025000 1275000>;
++			opp-microvolt-speed3-pvs1-v1 = <1015000 1015000 1275000>;
++			opp-microvolt-speed3-pvs2-v1 = <1005000 1005000 1275000>;
++			opp-microvolt-speed3-pvs3-v1 = <995000 995000 1275000>;
++			opp-microvolt-speed3-pvs4-v1 = <985000 985000 1275000>;
++			opp-microvolt-speed3-pvs5-v1 = <975000 975000 1275000>;
++			opp-microvolt-speed3-pvs6-v1 = <965000 965000 1275000>;
++			opp-microvolt-speed3-pvs7-v1 = <955000 955000 1275000>;
++			opp-microvolt-speed3-pvs8-v1 = <945000 945000 1275000>;
++			opp-microvolt-speed3-pvs9-v1 = <935000 935000 1275000>;
++			opp-microvolt-speed3-pvs10-v1 = <925000 925000 1275000>;
++			opp-microvolt-speed3-pvs11-v1 = <915000 915000 1275000>;
++			opp-microvolt-speed3-pvs12-v1 = <905000 905000 1275000>;
++			opp-microvolt-speed3-pvs13-v1 = <900000 900000 1275000>;
++			opp-microvolt-speed3-pvs14-v1 = <895000 895000 1275000>;
++			opp-microvolt-speed3-pvs15-v1 = <890000 890000 1275000>;
++		};
++
++		opp-2265600000 {
++			opp-hz = /bits/ 64 <2265600000>;
++			required-opps = <&rpmpd_opp_super_turbo>;
++			opp-supported-hw = <0xf>;
++			opp-microvolt = <1120000 1120000 1275000>;
++			opp-microvolt-speed1-pvs0-v0 = <1075000 1075000 1275000>;
++			opp-microvolt-speed1-pvs1-v0 = <1050000 1050000 1275000>;
++			opp-microvolt-speed1-pvs2-v0 = <1025000 1025000 1275000>;
++			opp-microvolt-speed1-pvs3-v0 = <1000000 1000000 1275000>;
++			opp-microvolt-speed1-pvs4-v0 = <975000 975000 1275000>;
++			opp-microvolt-speed1-pvs5-v0 = <950000 950000 1275000>;
++			opp-microvolt-speed1-pvs6-v0 = <925000 925000 1275000>;
++			opp-microvolt-speed3-pvs0-v0 = <1065000 1065000 1275000>;
++			opp-microvolt-speed3-pvs1-v0 = <1040000 1040000 1275000>;
++			opp-microvolt-speed3-pvs2-v0 = <1015000 1015000 1275000>;
++			opp-microvolt-speed3-pvs3-v0 = <990000 990000 1275000>;
++			opp-microvolt-speed3-pvs4-v0 = <965000 965000 1275000>;
++			opp-microvolt-speed3-pvs5-v0 = <940000 940000 1275000>;
++			opp-microvolt-speed3-pvs6-v0 = <915000 915000 1275000>;
++			opp-microvolt-speed1-pvs0-v1 = <1120000 1120000 1275000>;
++			opp-microvolt-speed1-pvs1-v1 = <1110000 1110000 1275000>;
++			opp-microvolt-speed1-pvs2-v1 = <1100000 1100000 1275000>;
++			opp-microvolt-speed1-pvs3-v1 = <1090000 1090000 1275000>;
++			opp-microvolt-speed1-pvs4-v1 = <1080000 1080000 1275000>;
++			opp-microvolt-speed1-pvs5-v1 = <1070000 1070000 1275000>;
++			opp-microvolt-speed1-pvs6-v1 = <1090000 1090000 1275000>;
++			opp-microvolt-speed1-pvs7-v1 = <1080000 1080000 1275000>;
++			opp-microvolt-speed1-pvs8-v1 = <1070000 1070000 1275000>;
++			opp-microvolt-speed1-pvs9-v1 = <1060000 1060000 1275000>;
++			opp-microvolt-speed1-pvs10-v1 = <1060000 1060000 1275000>;
++			opp-microvolt-speed1-pvs11-v1 = <1050000 1050000 1275000>;
++			opp-microvolt-speed1-pvs12-v1 = <1040000 1040000 1275000>;
++			opp-microvolt-speed1-pvs13-v1 = <1030000 1030000 1275000>;
++			opp-microvolt-speed1-pvs14-v1 = <990000 990000 1275000>;
++			opp-microvolt-speed1-pvs15-v1 = <980000 980000 1275000>;
++			opp-microvolt-speed3-pvs0-v1 = <1085000 1085000 1275000>;
++			opp-microvolt-speed3-pvs1-v1 = <1075000 1075000 1275000>;
++			opp-microvolt-speed3-pvs2-v1 = <1065000 1065000 1275000>;
++			opp-microvolt-speed3-pvs3-v1 = <1055000 1055000 1275000>;
++			opp-microvolt-speed3-pvs4-v1 = <1045000 1045000 1275000>;
++			opp-microvolt-speed3-pvs5-v1 = <1035000 1035000 1275000>;
++			opp-microvolt-speed3-pvs6-v1 = <1025000 1025000 1275000>;
++			opp-microvolt-speed3-pvs7-v1 = <1015000 1015000 1275000>;
++			opp-microvolt-speed3-pvs8-v1 = <1005000 1005000 1275000>;
++			opp-microvolt-speed3-pvs9-v1 = <995000 995000 1275000>;
++			opp-microvolt-speed3-pvs10-v1 = <985000 985000 1275000>;
++			opp-microvolt-speed3-pvs11-v1 = <975000 975000 1275000>;
++			opp-microvolt-speed3-pvs12-v1 = <965000 965000 1275000>;
++			opp-microvolt-speed3-pvs13-v1 = <955000 955000 1275000>;
++			opp-microvolt-speed3-pvs14-v1 = <945000 945000 1275000>;
++			opp-microvolt-speed3-pvs15-v1 = <935000 935000 1275000>;
++		};
++	};
++
++	kraitcc: clock-controller {
++		compatible = "qcom,krait-cc-v2";
++		#clock-cells = <1>;
++		clocks = <&hfpll0>, <&hfpll1>, <&hfpll2>, <&hfpll3>, <&hfpll_l2>;
++		clock-names = "hfpll0", "hfpll1", "hfpll2", "hfpll3", "hfpll_l2";
++	};
++
+ 	timer {
+ 		compatible = "arm,armv7-timer";
+ 		interrupts = <GIC_PPI 2 (GIC_CPU_MASK_SIMPLE(4) | IRQ_TYPE_LEVEL_LOW)>,
+
+From fcd0aebce5be25952143111e917bc11bf7efe88c Mon Sep 17 00:00:00 2001
+From: Akash P <akashnoreplay@gmail.com>
+Date: Thu, 8 Oct 2026 19:27:51 +0530
+Subject: [PATCH 13/18] ARM: dts: qcom: msm8974: add syscon-reboot-mode
+ bindings for fastboot and recovery
+
+Add mode-normal (0x77665501), mode-bootloader (0x77665500), and mode-recovery
+(0x77665502) properties under the IMEM reboot-mode node (0xfe805000 offset 0x65c).
+This enables syscon-reboot-mode to program the Qualcomm reboot reason magic into
+IMEM SRAM so 'reboot bootloader' and 'reboot recovery' work properly.
+
+Assisted-by: LLM
+---
+ arch/arm/boot/dts/qcom/qcom-msm8974.dtsi | 4 ++++
+ 1 file changed, 4 insertions(+)
+
+diff --git a/arch/arm/boot/dts/qcom/qcom-msm8974.dtsi b/arch/arm/boot/dts/qcom/qcom-msm8974.dtsi
+index 20ccb4274c467..1b33a18975baa 100644
+--- a/arch/arm/boot/dts/qcom/qcom-msm8974.dtsi
++++ b/arch/arm/boot/dts/qcom/qcom-msm8974.dtsi
+@@ -2369,6 +2369,10 @@
+ 			reboot-mode {
+ 				compatible = "syscon-reboot-mode";
+ 				offset = <0x65c>;
++
++				mode-normal = <0x77665501>;
++				mode-bootloader = <0x77665500>;
++				mode-recovery = <0x77665502>;
+ 			};
+ 		};
+ 	};
+
+From 126d2328071e9e8ffe16ba39da29bfac9fa948ec Mon Sep 17 00:00:00 2001
+From: Akash P <akashnoreplay@gmail.com>
+Date: Fri, 9 Oct 2026 18:32:00 +0530
+Subject: [PATCH 14/18] ARM: dts: qcom: msm8974: un-pin CX on low OPPs and
+ re-enable cpu-spc with spm_lock
+
+---
+ arch/arm/boot/dts/qcom/qcom-msm8974.dtsi | 31 +++++++++---------------
+ drivers/soc/qcom/spm.c                   | 26 +++++++++++---------
+ 2 files changed, 26 insertions(+), 31 deletions(-)
+
+diff --git a/arch/arm/boot/dts/qcom/qcom-msm8974.dtsi b/arch/arm/boot/dts/qcom/qcom-msm8974.dtsi
+index 1b33a18975baa..56a1b58067ecc 100644
+--- a/arch/arm/boot/dts/qcom/qcom-msm8974.dtsi
++++ b/arch/arm/boot/dts/qcom/qcom-msm8974.dtsi
+@@ -119,17 +119,11 @@
+ 
+ 		idle-states {
+ 			/*
+-			 * Deep per-core power-collapse is DISABLED (WFI-only idle)
+-			 * as the interim fix for the DVFS-transition silent PS_HOLD
+-			 * reset: a core running the SPM power-collapse sequence
+-			 * concurrently with an L2 gang-rail voltage write corrupts
+-			 * the shared SAW/rail.  Even with the write made
+-			 * preemption-safe, another core collapsing during the write
+-			 * still triggers it, so free DVFS needs cpu-spc off here.
+-			 * Tradeoff: higher idle power (cores clock-gate at WFI, do
+-			 * not power-collapse).  The power-optimal fix is to
+-			 * coordinate collapse against the gang-rail write instead of
+-			 * disabling it - tracked as the last DVFS item.
++			 * Deep per-core Standalone Power Collapse (SPC) is enabled.
++			 * The L2 gang-rail write primitive in drivers/soc/qcom/spm.c
++			 * is now serialized under spm_lock, preventing concurrent
++			 * SPM state-machine collision between rail voltage writes
++			 * and sibling-core sleep entry/exit.
+ 			 */
+ 			cpu_spc: cpu-spc {
+ 				compatible = "qcom,idle-state-spc",
+@@ -137,7 +131,6 @@
+ 				entry-latency-us = <150>;
+ 				exit-latency-us = <200>;
+ 				min-residency-us = <2000>;
+-				status = "disabled";
+ 			};
+ 		};
+ 	};
+@@ -2660,7 +2653,7 @@
+ 		 */
+ 		opp-300000000 {
+ 			opp-hz = /bits/ 64 <300000000>;
+-			required-opps = <&rpmpd_opp_super_turbo>;
++			required-opps = <&rpmpd_opp_nom>;
+ 			opp-supported-hw = <0xf>;
+ 			opp-microvolt = <800000 800000 1275000>;
+ 			opp-microvolt-speed1-pvs0-v0 = <775000 775000 1275000>;
+@@ -2713,7 +2706,7 @@
+ 
+ 		opp-422400000 {
+ 			opp-hz = /bits/ 64 <422400000>;
+-			required-opps = <&rpmpd_opp_super_turbo>;
++			required-opps = <&rpmpd_opp_nom>;
+ 			opp-supported-hw = <0xf>;
+ 			opp-microvolt = <820000 820000 1275000>;
+ 			opp-microvolt-speed1-pvs0-v0 = <775000 775000 1275000>;
+@@ -2766,7 +2759,7 @@
+ 
+ 		opp-652800000 {
+ 			opp-hz = /bits/ 64 <652800000>;
+-			required-opps = <&rpmpd_opp_super_turbo>;
++			required-opps = <&rpmpd_opp_nom>;
+ 			opp-supported-hw = <0xf>;
+ 			opp-microvolt = <850000 850000 1275000>;
+ 			opp-microvolt-speed1-pvs0-v0 = <800000 800000 1275000>;
+@@ -2819,7 +2812,7 @@
+ 
+ 		opp-729600000 {
+ 			opp-hz = /bits/ 64 <729600000>;
+-			required-opps = <&rpmpd_opp_super_turbo>;
++			required-opps = <&rpmpd_opp_nom>;
+ 			opp-supported-hw = <0xf>;
+ 			opp-microvolt = <860000 860000 1275000>;
+ 			opp-microvolt-speed1-pvs0-v0 = <810000 810000 1275000>;
+@@ -2872,7 +2865,7 @@
+ 
+ 		opp-883200000 {
+ 			opp-hz = /bits/ 64 <883200000>;
+-			required-opps = <&rpmpd_opp_super_turbo>;
++			required-opps = <&rpmpd_opp_nom>;
+ 			opp-supported-hw = <0xf>;
+ 			opp-microvolt = <880000 880000 1275000>;
+ 			opp-microvolt-speed1-pvs0-v0 = <830000 830000 1275000>;
+@@ -2925,7 +2918,7 @@
+ 
+ 		opp-960000000 {
+ 			opp-hz = /bits/ 64 <960000000>;
+-			required-opps = <&rpmpd_opp_super_turbo>;
++			required-opps = <&rpmpd_opp_nom>;
+ 			opp-supported-hw = <0xf>;
+ 			opp-microvolt = <890000 890000 1275000>;
+ 			opp-microvolt-speed1-pvs0-v0 = <840000 840000 1275000>;
+@@ -2978,7 +2971,7 @@
+ 
+ 		opp-1036800000 {
+ 			opp-hz = /bits/ 64 <1036800000>;
+-			required-opps = <&rpmpd_opp_super_turbo>;
++			required-opps = <&rpmpd_opp_nom>;
+ 			opp-supported-hw = <0xf>;
+ 			opp-microvolt = <900000 900000 1275000>;
+ 			opp-microvolt-speed1-pvs0-v0 = <850000 850000 1275000>;
+diff --git a/drivers/soc/qcom/spm.c b/drivers/soc/qcom/spm.c
+index bee43d3c853c7..ce3847fa28400 100644
+--- a/drivers/soc/qcom/spm.c
++++ b/drivers/soc/qcom/spm.c
+@@ -384,24 +384,30 @@ static inline u32 spm_register_read(struct spm_driver_data *drv,
+ 	return readl_relaxed(drv->reg_base + drv->reg_data->reg_offset[reg]);
+ }
+ 
++static DEFINE_RAW_SPINLOCK(spm_lock);
++
+ void spm_set_low_power_mode(struct spm_driver_data *drv,
+ 			    enum pm_sleep_mode mode)
+ {
++	unsigned long flags;
+ 	u32 start_index;
+ 	u32 ctl_val;
+ 
+ 	start_index = drv->reg_data->start_index[mode];
+ 
++	raw_spin_lock_irqsave(&spm_lock, flags);
+ 	ctl_val = spm_register_read(drv, SPM_REG_SPM_CTL);
+ 	ctl_val &= ~(SPM_CTL_INDEX << SPM_CTL_INDEX_SHIFT);
+ 	ctl_val |= start_index << SPM_CTL_INDEX_SHIFT;
+ 	ctl_val |= SPM_CTL_EN;
+ 	spm_register_write_sync(drv, SPM_REG_SPM_CTL, ctl_val);
++	raw_spin_unlock_irqrestore(&spm_lock, flags);
+ }
+ 
+ static int spm_set_voltage_sel(struct regulator_dev *rdev, unsigned int selector)
+ {
+ 	struct spm_driver_data *drv = rdev_get_drvdata(rdev);
++	unsigned long flags;
+ 
+ 	drv->volt_sel_req = selector;
+ 	drv->set_vdd_ret = 0;
+@@ -416,20 +422,16 @@ static int spm_set_voltage_sel(struct regulator_dev *rdev, unsigned int selector
+ 
+ 	/*
+ 	 * Run the L2/APCS gang-rail write (RST kick -> VCTL -> PMIC_STS poll)
+-	 * with preemption disabled.  This rail has no associated CPU
+-	 * (reg_cpu < 0) so set_vdd() executes in the caller's context on an
+-	 * arbitrary CPU; if that CPU is scheduled away - or, worse, enters
+-	 * cpuidle and runs its own per-core SPM power-collapse sequence -
+-	 * between the RST and the completion of the PMIC handshake, the SAW
+-	 * state machine on the shared rail is left mid-operation and the SoC
+-	 * silently resets (PS_HOLD).  The vendor wraps the identical write in
+-	 * get_cpu()/put_cpu() for exactly this reason; preemption-off is the one
+-	 * context it guarantees that this driver lacked.  IRQs are deliberately
+-	 * left enabled - the vendor's apcs-master path does not disable them.
++	 * under spm_lock with interrupts disabled.  This rail has no
++	 * associated CPU (reg_cpu < 0) so set_vdd() executes in the caller's
++	 * context on an arbitrary CPU.  Taking spm_lock serializes this write
++	 * against any sibling core entering or exiting cpuidle power-collapse
++	 * (spm_set_low_power_mode), preventing concurrent SPM state-machine
++	 * corruption on the shared APCS/PMIC bus.
+ 	 */
+-	preempt_disable();
++	raw_spin_lock_irqsave(&spm_lock, flags);
+ 	drv->reg_data->set_vdd(drv);
+-	preempt_enable();
++	raw_spin_unlock_irqrestore(&spm_lock, flags);
+ 
+ 	/*
+ 	 * Propagate a failed rail write.  Without this the OPP core sees
+
+From 0b089a5c6ba59db4d42bfaa73590d262c0156667 Mon Sep 17 00:00:00 2001
+From: Akash P <akashnoreplay@gmail.com>
+Date: Sat, 7 Nov 2026 20:38:12 +0530
+Subject: [PATCH 15/18] clk: qcom: hfpll: keep the deprecated "qcom,hfpll"
+ compatible on qcs404 data
+
+The MSM8974 HFPLL support changed the deprecated generic "qcom,hfpll"
+match to point at the new msm8974 data. That silently changes the PLL
+configuration for any other device tree that still uses only the generic
+compatible. MSM8974 device trees list "qcom,msm8974-hfpll" first, so they
+match the new entry without this change.
+
+Restore the original mapping.
+
+Assisted-by: Claude:claude-opus-5-5
+---
+ drivers/clk/qcom/hfpll.c | 3 ++-
+ 1 file changed, 2 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/clk/qcom/hfpll.c b/drivers/clk/qcom/hfpll.c
+index e3038a0802638..3b31936c58d18 100644
+--- a/drivers/clk/qcom/hfpll.c
++++ b/drivers/clk/qcom/hfpll.c
+@@ -104,11 +104,12 @@ static const struct hfpll_data msm8974 = {
+ 
+ static const struct of_device_id qcom_hfpll_match_table[] = {
+ 	{ .compatible = "qcom,msm8974-hfpll", .data = &msm8974 },
+-	{ .compatible = "qcom,hfpll", .data = &msm8974 },
+ 	{ .compatible = "qcom,msm8976-hfpll-a53", .data = &msm8976_a53 },
+ 	{ .compatible = "qcom,msm8976-hfpll-a72", .data = &msm8976_a72 },
+ 	{ .compatible = "qcom,msm8976-hfpll-cci", .data = &msm8976_cci },
+ 	{ .compatible = "qcom,qcs404-hfpll", .data = &qcs404 },
++	/* Deprecated in bindings */
++	{ .compatible = "qcom,hfpll", .data = &qcs404 },
+ 	{ }
+ };
+ MODULE_DEVICE_TABLE(of, qcom_hfpll_match_table);
+
+From 1558015ed35bc8e87363a8672a1cecc5752020fe Mon Sep 17 00:00:00 2001
+From: Akash P <akashnoreplay@gmail.com>
+Date: Sat, 7 Nov 2026 20:38:12 +0530
+Subject: [PATCH 16/18] clk: qcom: krait-cc: only program the APC registers on
+ msm8974
+
+krait_apc_hw_init() writes hard-coded MSM8974 KPSS physical addresses but
+ran for every "qcom,krait-cc-v2" user, and the binding does not tie that
+compatible to one SoC. Limit it to msm8974/apq8074 machines.
+
+Also check the result of enabling acpu_aux: the <= 300 MHz rates run from
+it, so a silent failure would leave GPLL0 unvoted.
+
+Assisted-by: Claude:claude-opus-5-5
+---
+ drivers/clk/qcom/krait-cc.c | 13 +++++++++++--
+ 1 file changed, 11 insertions(+), 2 deletions(-)
+
+diff --git a/drivers/clk/qcom/krait-cc.c b/drivers/clk/qcom/krait-cc.c
+index a84f157e2e92c..faff49bd2b3fb 100644
+--- a/drivers/clk/qcom/krait-cc.c
++++ b/drivers/clk/qcom/krait-cc.c
+@@ -435,8 +435,14 @@ static int krait_cc_probe(struct platform_device *pdev)
+ 	struct clk_hw *mux, *l2_pri_mux;
+ 	struct clk *clk, **clks;
+ 	bool unique_aux = !!device_get_match_data(dev);
++	int ret;
+ 
+-	if (!unique_aux)	/* msm8974 family (krait-cc-v2) */
++	/*
++	 * The APC registers are hard-coded msm8974 addresses, so do not rely
++	 * on krait-cc-v2 alone (the binding does not tie it to one SoC).
++	 */
++	if (!unique_aux && (of_machine_is_compatible("qcom,msm8974") ||
++			    of_machine_is_compatible("qcom,apq8074")))
+ 		krait_apc_hw_init(dev);
+ 
+ 	/* Rate is 1 because 0 causes problems for __clk_mux_determine_rate */
+@@ -449,7 +455,10 @@ static int krait_cc_probe(struct platform_device *pdev)
+ 						"gpll0_vote", 0, 1, 2);
+ 		if (IS_ERR(clk))
+ 			return PTR_ERR(clk);
+-		clk_prepare_enable(clk);
++		/* Keep GPLL0 voted: the <= 300 MHz rates run from acpu_aux */
++		ret = clk_prepare_enable(clk);
++		if (ret)
++			return dev_err_probe(dev, ret, "failed to enable acpu_aux\n");
+ 	}
+ 
+ 	/* Krait configurations have at most 4 CPUs and one L2 */
+
+From 6d051af24497bfb4f00563f7837e2312079c92a3 Mon Sep 17 00:00:00 2001
+From: Akash P <akashnoreplay@gmail.com>
+Date: Sat, 7 Nov 2026 20:38:12 +0530
+Subject: [PATCH 17/18] soc: qcom: spm: report v1.1 rail timeouts and confirm
+ the initial voltage
+
+The v1.1 voltage writer (apq8064) logged a PMIC handshake timeout but still
+reported success and did not count it, unlike the v2.1 writer.
+
+At probe the initial selector was stored as "confirmed" before the PMIC had
+acknowledged it, and the L2 gang-rail write ran without spm_lock. Program
+the initial voltage through the same path as runtime writes, and refuse to
+register the regulator if the PMIC never confirms it, so cpufreq stays off
+instead of starting from a wrong cached voltage.
+
+Assisted-by: Claude:claude-opus-5-5
+---
+ drivers/soc/qcom/spm.c | 33 +++++++++++++++++++--------------
+ 1 file changed, 19 insertions(+), 14 deletions(-)
+
+diff --git a/drivers/soc/qcom/spm.c b/drivers/soc/qcom/spm.c
+index ce3847fa28400..bd751daa81b38 100644
+--- a/drivers/soc/qcom/spm.c
++++ b/drivers/soc/qcom/spm.c
+@@ -404,9 +404,8 @@ void spm_set_low_power_mode(struct spm_driver_data *drv,
+ 	raw_spin_unlock_irqrestore(&spm_lock, flags);
+ }
+ 
+-static int spm_set_voltage_sel(struct regulator_dev *rdev, unsigned int selector)
++static int spm_program_vdd(struct spm_driver_data *drv, unsigned int selector)
+ {
+-	struct spm_driver_data *drv = rdev_get_drvdata(rdev);
+ 	unsigned long flags;
+ 
+ 	drv->volt_sel_req = selector;
+@@ -443,6 +442,11 @@ static int spm_set_voltage_sel(struct regulator_dev *rdev, unsigned int selector
+ 	return drv->set_vdd_ret;
+ }
+ 
++static int spm_set_voltage_sel(struct regulator_dev *rdev, unsigned int selector)
++{
++	return spm_program_vdd(rdev_get_drvdata(rdev), selector);
++}
++
+ static int spm_stats_show(struct seq_file *s, void *data)
+ {
+ 	struct spm_driver_data *drv = s->private;
+@@ -509,6 +513,8 @@ static void smp_set_vdd_v1_1(void *data)
+ 				     1, 200, false,
+ 				     drv, SPM_REG_STS1)) {
+ 		dev_err_ratelimited(drv->dev, "timeout setting the voltage (%x %x)!\n", sts, vlevel);
++		drv->set_vdd_ret = -ETIMEDOUT;
++		drv->vdd_timeouts++;
+ 		goto enable_avs;
+ 	}
+ 	drv->volt_sel = volt_sel;
+@@ -656,6 +662,7 @@ static int spm_register_regulator(struct device *dev, struct spm_driver_data *dr
+ 	};
+ 	struct regulator_desc *rdesc;
+ 	struct regulator_dev *rdev;
++	unsigned int init_sel;
+ 	int ret;
+ 	bool found;
+ 
+@@ -694,25 +701,23 @@ static int spm_register_regulator(struct device *dev, struct spm_driver_data *dr
+ 
+ 	ret = linear_range_get_selector_high(drv->reg_data->range,
+ 					     drv->reg_data->init_uV,
+-					     &drv->volt_sel,
+-					     &found);
++					     &init_sel, &found);
+ 	if (ret) {
+ 		dev_err(dev, "Initial uV value out of bounds\n");
+ 		return ret;
+ 	}
+-	drv->volt_sel_req = drv->volt_sel;
+ 
+ 	/*
+-	 * Program initial voltage to hardware so the SAW2 VCTL register
+-	 * matches the value we report via get_voltage_sel.
++	 * Program the initial voltage so the hardware matches what
++	 * get_voltage_sel() reports.  If the PMIC never confirms it, do not
++	 * register the regulator: reporting a level the rail is not at would
++	 * let the first OPP transition skip its write.  Without the regulator
++	 * cpufreq stays off and the CPUs keep the boot voltage and clock.
+ 	 */
+-	if (drv->reg_data->set_vdd) {
+-		if (drv->reg_cpu >= 0)
+-			smp_call_function_single(drv->reg_cpu,
+-						 drv->reg_data->set_vdd,
+-						 drv, true);
+-		else
+-			drv->reg_data->set_vdd(drv);
++	ret = spm_program_vdd(drv, init_sel);
++	if (ret) {
++		dev_err(dev, "failed to program initial voltage: %d\n", ret);
++		return ret;
+ 	}
+ 
+ 	rdev = devm_regulator_register(dev, rdesc, &config);
+
+From 5cec68dbac287a1f5f6fc84a3f6373918563c70e Mon Sep 17 00:00:00 2001
+From: Akash P <akashnoreplay@gmail.com>
+Date: Wed, 16 Dec 2026 00:01:15 +0530
+Subject: [PATCH 18/18] ARM: dts: qcom: msm8974: pin CPU VDD_CX corner to
+ super_turbo on all OPPs
+
+Scaling VDD_CX from super_turbo to nom on OPPs <= 1036.8 MHz matches
+the silent idle PS_HOLD reset pattern isolated in mlainez's
+cx-corner-idle-reset (1a41629d4758). Pin all CPU OPPs back to
+super_turbo to restore idle stability.
+
+Assisted-by: Antigravity:gemini-4-hydrogen
+---
+ arch/arm/boot/dts/qcom/qcom-msm8974.dtsi | 14 +++++++-------
+ 1 file changed, 7 insertions(+), 7 deletions(-)
+
+diff --git a/arch/arm/boot/dts/qcom/qcom-msm8974.dtsi b/arch/arm/boot/dts/qcom/qcom-msm8974.dtsi
+index 56a1b58067ecc..126d505bdc807 100644
+--- a/arch/arm/boot/dts/qcom/qcom-msm8974.dtsi
++++ b/arch/arm/boot/dts/qcom/qcom-msm8974.dtsi
+@@ -2653,7 +2653,7 @@
+ 		 */
+ 		opp-300000000 {
+ 			opp-hz = /bits/ 64 <300000000>;
+-			required-opps = <&rpmpd_opp_nom>;
++			required-opps = <&rpmpd_opp_super_turbo>;
+ 			opp-supported-hw = <0xf>;
+ 			opp-microvolt = <800000 800000 1275000>;
+ 			opp-microvolt-speed1-pvs0-v0 = <775000 775000 1275000>;
+@@ -2706,7 +2706,7 @@
+ 
+ 		opp-422400000 {
+ 			opp-hz = /bits/ 64 <422400000>;
+-			required-opps = <&rpmpd_opp_nom>;
++			required-opps = <&rpmpd_opp_super_turbo>;
+ 			opp-supported-hw = <0xf>;
+ 			opp-microvolt = <820000 820000 1275000>;
+ 			opp-microvolt-speed1-pvs0-v0 = <775000 775000 1275000>;
+@@ -2759,7 +2759,7 @@
+ 
+ 		opp-652800000 {
+ 			opp-hz = /bits/ 64 <652800000>;
+-			required-opps = <&rpmpd_opp_nom>;
++			required-opps = <&rpmpd_opp_super_turbo>;
+ 			opp-supported-hw = <0xf>;
+ 			opp-microvolt = <850000 850000 1275000>;
+ 			opp-microvolt-speed1-pvs0-v0 = <800000 800000 1275000>;
+@@ -2812,7 +2812,7 @@
+ 
+ 		opp-729600000 {
+ 			opp-hz = /bits/ 64 <729600000>;
+-			required-opps = <&rpmpd_opp_nom>;
++			required-opps = <&rpmpd_opp_super_turbo>;
+ 			opp-supported-hw = <0xf>;
+ 			opp-microvolt = <860000 860000 1275000>;
+ 			opp-microvolt-speed1-pvs0-v0 = <810000 810000 1275000>;
+@@ -2865,7 +2865,7 @@
+ 
+ 		opp-883200000 {
+ 			opp-hz = /bits/ 64 <883200000>;
+-			required-opps = <&rpmpd_opp_nom>;
++			required-opps = <&rpmpd_opp_super_turbo>;
+ 			opp-supported-hw = <0xf>;
+ 			opp-microvolt = <880000 880000 1275000>;
+ 			opp-microvolt-speed1-pvs0-v0 = <830000 830000 1275000>;
+@@ -2918,7 +2918,7 @@
+ 
+ 		opp-960000000 {
+ 			opp-hz = /bits/ 64 <960000000>;
+-			required-opps = <&rpmpd_opp_nom>;
++			required-opps = <&rpmpd_opp_super_turbo>;
+ 			opp-supported-hw = <0xf>;
+ 			opp-microvolt = <890000 890000 1275000>;
+ 			opp-microvolt-speed1-pvs0-v0 = <840000 840000 1275000>;
+@@ -2971,7 +2971,7 @@
+ 
+ 		opp-1036800000 {
+ 			opp-hz = /bits/ 64 <1036800000>;
+-			required-opps = <&rpmpd_opp_nom>;
++			required-opps = <&rpmpd_opp_super_turbo>;
+ 			opp-supported-hw = <0xf>;
+ 			opp-microvolt = <900000 900000 1275000>;
+ 			opp-microvolt-speed1-pvs0-v0 = <850000 850000 1275000>;

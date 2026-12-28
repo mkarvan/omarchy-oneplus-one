@@ -1,0 +1,4 @@
+#!/bin/bash
+# squeekboard speaks the same sm.puri.OSK0 interface as moarchy's own keyboard.
+gsettings set org.gnome.desktop.a11y.applications screen-keyboard-enabled true
+exec squeekboard

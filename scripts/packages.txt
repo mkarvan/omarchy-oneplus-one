@@ -1,0 +1,27 @@
+# Arch Linux ARM packages in the test image
+base
+archlinuxarm-keyring
+sudo
+kmod
+less
+nano
+networkmanager
+wireless-regdb
+e2fsprogs
+# graphics
+mesa
+mesa-utils
+glmark2
+hyprland
+sway
+swaybg
+xorg-xwayland
+quickshell
+foot
+squeekboard
+libbsd  # squeekboard links it without declaring it
+ttf-jetbrains-mono-nerd
+# diagnosis
+libinput-tools
+evtest
+grim

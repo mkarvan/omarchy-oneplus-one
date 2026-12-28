@@ -1,0 +1,14 @@
+drm/msm: avoid a truncated 32-bit divisor in retire_submit()
+do_div() takes a 32-bit divisor. On a3xx the always-on counters are not
+written, so elapsed is arbitrary and its low 32 bits can be zero.
+--- a/drivers/gpu/drm/msm/msm_gpu.c
++++ b/drivers/gpu/drm/msm/msm_gpu.c
+@@ -672,7 +672,7 @@
+ 	/* Calculate the clock frequency from the number of CP cycles */
+ 	if (elapsed) {
+ 		clock = cycles * 1000;
+-		do_div(clock, elapsed);
++		clock = div64_u64(clock, elapsed);
+ 	}
+ 
+ 	submit->queue->ctx->elapsed_ns += elapsed;

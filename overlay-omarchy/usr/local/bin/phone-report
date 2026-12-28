@@ -1,0 +1,11 @@
+#!/bin/bash
+# What works? Shown on screen and saved to ~/logs/report.txt
+{ echo "Window manager: ${PHONE_WM:-?}"; echo "Kernel: $(uname -r)"
+  es2_info 2>/dev/null | grep -E 'GL_(RENDERER|VERSION)'
+  echo "Screen: $(cat /sys/class/drm/card*-*/modes 2>/dev/null | head -1)"
+  echo "Touch: $(grep -hiE 'synaptics|rmi4|touch' /sys/class/input/event*/device/name 2>/dev/null | head -1)"
+  echo "Wi-Fi: $(ls /sys/class/net | grep -m1 wl || echo none)"
+  echo "Battery: $(cat /sys/class/power_supply/*/capacity 2>/dev/null | head -1)%"
+  free -m | awk '/Mem/{print "Memory: "$3" of "$2" MB used"}'; } 2>&1 | tee ~/logs/report.txt
+echo; echo "Tap the button at the top for a graphics test."
+exec bash

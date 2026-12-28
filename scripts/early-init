@@ -1,0 +1,33 @@
+#!/bin/busybox sh
+# First program on the phone: opens a USB serial console, records the kernel
+# log, then hands over to the real system on userdata.
+/bin/busybox mkdir -p /proc /sys /dev /root /cfg; /bin/busybox --install -s /bin; export PATH=/bin
+mount -t proc p /proc; mount -t sysfs s /sys; mount -t devtmpfs d /dev
+echo "early-init: started" > /dev/kmsg
+for m in $(cat /mods/order); do insmod /mods/$m 2>/dev/null; done
+mount -t configfs c /cfg 2>/dev/null
+g=/cfg/usb_gadget/g1
+if mkdir -p $g/strings/0x409 2>/dev/null || mkdir $g 2>/dev/null; then
+  mkdir -p $g/configs/c.1 $g/functions/acm.usb0 $g/strings/0x409 $g/configs/c.1/strings/0x409
+  echo 0x1d6b > $g/idVendor; echo 0x0104 > $g/idProduct
+  echo "OnePlus One test image" > $g/strings/0x409/product
+  ln -s $g/functions/acm.usb0 $g/configs/c.1/
+  i=0; while [ $i -lt 20 ]; do u=$(ls /sys/class/udc | head -1); [ -n "$u" ] && break; sleep 1; i=$((i+1)); done
+  echo "$u" > $g/UDC; echo "early-init: usb console on '$u'" > /dev/kmsg
+fi
+i=0; while [ $i -lt 30 ]; do r=$(findfs PARTLABEL=userdata 2>/dev/null || blkid | grep 'LABEL="omarchy-one"' | cut -d: -f1 | head -1); [ -n "$r" ] && break; sleep 1; i=$((i+1)); done
+if [ -n "$r" ] && mount -t ext4 "$r" /root; then
+  dmesg > /root/var/log/early-dmesg.txt; sync
+  # One-time test start: put the known-good kernel back first, so any later restart uses it.
+  if grep -q oneshot-restore /proc/cmdline && [ -s /root/boot/good-boot.img ]; then
+    b=/dev/$(basename $(dirname $(grep -lx PARTNAME=boot /sys/class/block/*/uevent))); n=$(stat -c %s /root/boot/good-boot.img)
+    dd if=/root/boot/good-boot.img of=$b bs=524288 seek=1 conv=notrunc,fsync 2>/dev/null; sync
+    dd if=$b bs=524288 skip=1 2>/dev/null | head -c $n | cmp - /root/boot/good-boot.img && echo "early-init: good kernel restored" > /dev/kmsg || echo "early-init: RESTORE FAILED" > /dev/kmsg
+  fi
+  if ! grep -q stay-in-early-init /proc/cmdline; then
+    umount /cfg; mount --move /dev /root/dev; mount --move /sys /root/sys; mount --move /proc /root/proc
+    exec switch_root /root /sbin/init
+  fi
+fi
+echo "early-init: no system on '$r', shell on USB" > /dev/kmsg
+while :; do [ -c /dev/ttyGS0 ] && setsid sh -c 'exec sh -i </dev/ttyGS0 >/dev/ttyGS0 2>&1'; sleep 2; done
