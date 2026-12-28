@@ -1,0 +1,15 @@
+#!/bin/bash
+# omarchy-phone-screenoff [SECONDS|never|get|start]   after how long without a touch the screen goes dark
+F=${XDG_CONFIG_HOME:-$HOME/.config}/omarchy-phone/screen-off
+now=$(cat "$F" 2>/dev/null); [[ $now =~ ^([0-9]+|never)$ ]] || now=600
+case ${1:-get} in
+  get) echo "$now"; exit;;
+  start) ;;
+  never) now=never;;
+  *) [[ $1 =~ ^[0-9]+$ && $1 -ge 15 && $1 -le 86400 ]] || { echo "usage: ${0##*/} SECONDS (15 or more)|never|get" >&2; exit 1; }; now=$1;;
+esac
+mkdir -p "${F%/*}"; echo "$now" > "$F"
+# one swayidle only: ours replaces the one the desktop starts with a fixed 10 minutes
+pkill -u "$UID" -x swayidle; for i in 1 2 3 4 5; do pgrep -u "$UID" -x swayidle >/dev/null || break; sleep .2; done
+[ "$now" = never ] || setsid -f swayidle -w timeout "$now" moarchy-idle-blank resume 'moarchy-screen wake' >/dev/null 2>&1 </dev/null
+echo "$now"

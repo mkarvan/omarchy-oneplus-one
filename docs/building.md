@@ -76,7 +76,8 @@ starts and reacts to touch. It says nothing about the phone's graphics chip, Wi-
 container run --rm -c 8 -m 12G --cap-add ALL -e ROOTFS=/work/build/omarchy/rootfs.ext4 -e DRIVE=emu-drive-omarchy.py -v "$PWD":/work omarchy-phone-builder bash /work/scripts/emulate.sh omarchy 600
 ```
 
-`DRIVE=emu-drive-omarchy2.py` visits the app drawer, control center, themes and menu instead. Screenshots and logs go to `build/emu/`, and a run takes about
+`DRIVE=emu-drive-omarchy2.py` visits the app drawer, control center, themes and menu instead, and
+`DRIVE=emu-drive-omarchy3.py` tries the screen-off time, the Rotate button and full-screen turning. Screenshots and logs go to `build/emu/`, and a run takes about
 10 minutes. Look at the screenshots to judge it: the command ends without an error even if something went wrong. On a busy computer the
 emulated phone can fall behind, so repeat a run full of `[timeout]` lines.
 For the test image, leave out both settings and use `hyprland` or `sway` in place of `omarchy`. `sway` offers only OpenGL ES 2.0, so

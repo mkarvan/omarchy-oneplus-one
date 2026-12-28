@@ -96,3 +96,34 @@ With the cable in and no PIN set, the phone shows up as a serial port, and `scri
 After setting a PIN, `sudo omarchy-phone-usb on` on the phone opens this again.
 
 If the phone freezes, hold Power for 10 to 15 seconds.
+
+## SSH over Wi-Fi
+
+The server is installed but off, and accepts only a key. No password or PIN works, and root can't sign in. Signing in from another
+computer hasn't been tested yet, only on the phone itself.
+
+On your computer, make a key and show its public half:
+
+```bash
+ssh-keygen -t ed25519 -f ~/.ssh/omarchy_phone
+```
+```bash
+cat ~/.ssh/omarchy_phone.pub
+```
+
+On the phone, do this over USB before you set a PIN, or in its own terminal. Put the line from above in place of `PUBLIC_KEY`:
+
+```bash
+mkdir -p ~/.ssh && chmod 700 ~/.ssh && echo 'PUBLIC_KEY' >> ~/.ssh/authorized_keys && chmod 600 ~/.ssh/authorized_keys
+```
+```bash
+sudo systemctl enable --now sshd
+```
+
+`ip -4 addr show wlan0` on the phone shows its address. Then, while the phone is awake and on the same Wi-Fi:
+
+```bash
+ssh -i ~/.ssh/omarchy_phone phone@ADDRESS
+```
+
+SSH keeps working after you set a PIN. `sudo systemctl disable --now sshd` turns it off again.

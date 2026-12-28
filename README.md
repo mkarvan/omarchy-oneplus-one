@@ -36,12 +36,16 @@ Tested on one OnePlus One (64 GB), on 2026-12-27, mostly for minutes at a time r
 | 3D graphics | Works (OpenGL ES 3.0). Rounded corners must stay off, [see below](docs/findings.md#rounded-corners-lock-up-the-graphics-chip) |
 | Wi-Fi | Works |
 | Starting by itself | Works after a restart, in about 50 seconds. A start from fully off and unplugged is not confirmed yet |
-| Speaker | Works in apps |
-| Headphones, microphone | Headphones have settings but are untested, and plugging them in isn't noticed. No microphone |
+| Speaker | Works in apps, without crackling |
+| Headphones | Work, clean on both sides. Plugging them in isn't noticed, so you switch in the Speaker / Headphones app |
+| Microphone | The phone's own works. A headset's picked up test tones with Apple earbuds, but a voice is untested |
 | YouTube | Plays in Firefox, with sound |
+| Full-screen video | Turns the picture and touch sideways, and back afterwards. An earlier version did this on the phone with a test page. The current one has run only in the emulator, and YouTube is untested |
+| Rotate button | Turns picture and touch in the emulator. Untested on the phone |
 | Other apps | Nearly all open. GNOME Web, and the Discord and X apps that use it, mostly fail: its 32-bit engine is broken |
 | Processor speed | About 2.3 GHz, with an [unmerged kernel change](docs/building.md#the-kernels) that also controls voltage |
-| Sleep | Falls asleep about 15 seconds after the screen goes dark, on battery. Waking by clock alarm works. Waking with the Power button, and the battery it saves, are untested |
+| Sleep | About 15 seconds after the screen goes dark, on battery. The Power button wakes it. One 23-minute test suggests roughly 20 hours on a full battery. Asleep, it's off Wi-Fi and reminders don't ring |
+| Screen-off time | You choose, from 15 seconds to never |
 | PIN lock | Works in tests. Read [what it does and doesn't protect](#security) |
 | Bluetooth | Finds devices. Pairing is untested |
 | Scrolling | About 55 frames per second in simulated swipes |
@@ -50,8 +54,9 @@ Tested on one OnePlus One (64 GB), on 2026-12-27, mostly for minutes at a time r
 <p align="center">
   <img src="docs/screenshots/phone-lock.png" width="200" alt="Lock screen with a number pad">
   <img src="docs/screenshots/phone-set-pin.png" width="200" alt="Choosing a PIN">
+  <img src="docs/screenshots/phone-screen-off.png" width="200" alt="Choosing when the screen goes dark">
 </p>
-<p align="center"><sub>The lock screen and the Set PIN app, on the phone.</sub></p>
+<p align="center"><sub>The lock screen, and the Set PIN and Screen Off Time apps, on the phone.</sub></p>
 
 ## Try it in the emulator
 
@@ -112,7 +117,7 @@ logged-in command line. Anyone holding the phone or its cable has full control.
 USB. That stops someone who picks up the phone. It does not stop someone with a computer and some skill: the storage isn't encrypted and
 the bootloader is open. The same open door is [how you get back in](docs/flashing.md#forgotten-pin) after forgetting the PIN.
 
-No SSH server is turned on. Don't keep anything on the phone that you couldn't bear to lose or have read.
+The SSH server is off. [If you turn it on](docs/flashing.md#ssh-over-wi-fi), it only accepts a key, never a password or the PIN. Don't keep anything on the phone that you couldn't bear to lose or have read.
 
 ## License
 

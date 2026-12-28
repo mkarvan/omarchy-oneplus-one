@@ -1,0 +1,6 @@
+#!/bin/bash
+# The Rotate button turns the picture but not the touch panel. Make it turn both.
+# Run at image build and by a pacman hook, since updates replace the file.
+F=${1:-}/usr/share/moarchy/plugins/moarchy.common/widgets/Toggles.qml
+[ -f "$F" ] || exit 0
+grep -q touchdevice "$F" || sed -i 's/scale = $3, transform = $n })/& hl.config({ input = { touchdevice = { transform = $n } } })/' "$F"

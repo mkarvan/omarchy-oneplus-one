@@ -1,0 +1,10 @@
+[Trigger]
+Operation = Install
+Operation = Upgrade
+Type = Path
+Target = usr/share/moarchy/plugins/moarchy.common/widgets/Toggles.qml
+
+[Action]
+Description = Making the Rotate button turn the touch panel too
+When = PostTransaction
+Exec = /usr/local/bin/omarchy-phone-rotate-fix

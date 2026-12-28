@@ -23,6 +23,7 @@ satty
 pipewire
 pipewire-pulse
 alsa-utils
+openssh
 alsa-ucm-conf
 wireplumber
 pamixer

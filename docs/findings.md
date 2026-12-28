@@ -50,6 +50,11 @@ adds the OnePlus One's wiring and its separate speaker amplifier.
 - 24-bit playback runs without an error and is silent. Only 16-bit is audible, so the image forces that.
 - The sound bus driver has to load before the audio processor starts, or it never starts at all.
 - One register reads zero even when everything is healthy. It cost hours.
+- The speaker clicked when sound started, because the chip was reset with the amplifier already on. The driver now keeps it off until the reset is done.
+- It also crackled at the start, because the sound buffer ran dry. A larger reserve (`api.alsa.headroom`) fixed that.
+- The headphone jack's power was only on while the USB cable was in, until the driver asked for it itself.
+- An Apple headset microphone gives only hiss until it gets a short kick of extra power. The driver does that at the start of each recording, so
+  the first half second is silent.
 
 ## A kernel setting that broke Bluetooth
 
@@ -61,6 +66,14 @@ doesn't match the kernel. Eight are left, all display drivers for hardware this 
 
 After sleep, the display driver still pointed at hardware it had already released.
 [A patch from the Xperia Z1 Compact port](../patches/msm-mdp5-drop-stale-hwpipe-on-plane-enable.patch) clears that.
+
+## Touch doesn't turn with the picture
+
+Hyprland can turn the screen, but the touch panel stays as it was. `input.touchdevice.transform` has to be set as well, for full-screen
+video and for moarchy's Rotate button.
+
+Hyprland can also fail to answer `hyprctl` for a moment while a big app like Firefox opens. The script that turns videos crashed on that
+in the emulator, so it now asks again.
 
 ## Processor speed
 

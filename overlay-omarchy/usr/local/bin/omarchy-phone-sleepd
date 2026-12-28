@@ -8,6 +8,8 @@ lock() { # stays up until the PIN is right; a crashed lock screen is started aga
 }
 dark()  { [ "$(hyprctl -j monitors | jq -r '.[0].dpmsStatus')" = false ]; }
 busy()  { [ -e "$HOME/.local/state/omarchy/indicators/stay-awake" ] || { [ -z "${SLEEP_PLUGGED:-}" ] && [ "$(cat /sys/class/power_supply/bq24190-charger/online)" = 1 ]; } || pactl list sinks short | grep -q RUNNING; }
+( until omarchy-phone-video; do sleep 5; done ) >/dev/null 2>&1 &   # full-screen video turns sideways
+( sleep 5; omarchy-phone-screenoff start ) >/dev/null 2>&1 &   # the screen-off time chosen on the phone
 lock; t=0; was=0
 while sleep 3; do
   if ! dark; then t=0; was=0; continue; fi

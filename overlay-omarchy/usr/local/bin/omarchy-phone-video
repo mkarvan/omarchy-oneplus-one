@@ -1,0 +1,52 @@
+#!/usr/bin/env python3
+"""Turn the picture sideways while a video is full screen, and back afterwards."""
+import json, os, select, socket, subprocess, time
+
+APPS = ("firefox", "chromium", "mpv", "vlc", "brave", "celluloid")
+WATCH = (b"fullscreen>>", b"closewindow>>", b"activewindow>>", b"workspace>>")
+
+
+def ctl(*a):
+    return subprocess.run(["hyprctl", *a], capture_output=True, text=True).stdout
+
+
+def video():
+    w = json.loads(ctl("activewindow", "-j"))
+    return w.get("fullscreen") == 2 and any(a in w.get("class", "").lower() for a in APPS)
+
+
+def update(ours):
+    """Returns whether the turn is ours: one made with the Rotate button is left alone."""
+    v, m = video(), json.loads(ctl("monitors", "-j"))[0]
+    if not ours and (not v or m["transform"] == 1):
+        return False
+    t = 1 if v else 0
+    if m["transform"] != t:
+        ctl("eval", 'hl.monitor({ output = "%s", mode = "preferred", position = "auto", scale = %s, transform = %d }); '
+            # the touch panel does not follow the picture by itself
+            'hl.config({ input = { touchdevice = { transform = %d } } })' % (m["name"], m["scale"], t, t))
+    return v
+
+
+def main():
+    s = socket.socket(socket.AF_UNIX)
+    s.connect("%s/hypr/%s/.socket2.sock" % (os.environ["XDG_RUNTIME_DIR"], os.environ["HYPRLAND_INSTANCE_SIGNATURE"]))
+    ours, look, buf = False, True, b""
+    while True:
+        if look:
+            try:
+                ours, look = update(ours), False
+            except (ValueError, LookupError):
+                pass  # no usable answer from a busy Hyprland: look again below
+        if not select.select([s], [], [], 1 if look else None)[0]:
+            continue
+        data = s.recv(65536)
+        if not data:
+            return
+        *lines, buf = (buf + data).split(b"\n")
+        if any(l.startswith(WATCH) for l in lines):
+            time.sleep(0.2)
+            look = True
+
+
+main()

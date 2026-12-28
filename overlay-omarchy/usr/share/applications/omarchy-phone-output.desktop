@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Speaker / Headphones
+Comment=Switch between the speaker, earphones with a mic and earphones without one
+Exec=omarchy-phone-output toggle
+Icon=audio-headphones
+Categories=AudioVideo;Settings;

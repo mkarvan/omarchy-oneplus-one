@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Screen Off Time
+Comment=After how long without a touch the screen goes dark and the phone sleeps
+Exec=quickshell -p /usr/share/omarchy-phone/screenoff
+Icon=preferences-desktop-screensaver
+Categories=Settings;
