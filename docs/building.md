@@ -3,7 +3,7 @@
 Built on an Apple silicon Mac with Apple's `container` tool. The builder needs about 12 GB of memory, all capabilities (it
 mounts images and registers an ARM emulator), and roughly 20 GB of disk. No step here touches a phone.
 
-On 2026-12-27 every step below ran from a fresh copy of this repo, and the resulting image worked in the emulator. That exact image
+On 2026-12-27 all the builds below ran from a fresh copy of this repo, and the Omarchy image worked in the emulator. That exact image
 has not been put on a phone. The phone runs an earlier build, with the later changes made by hand.
 
 On a 10-core Mac, the builder took about 1 minute, each image 2 to 3, and each kernel 4 to 5.
