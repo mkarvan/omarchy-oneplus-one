@@ -1,0 +1,41 @@
+From 7d67482f2937d6cc2605c81e092c4c0414e49181 Mon Sep 17 00:00:00 2001
+From: Marc Lainez <marc.lainez@gmail.com>
+Date: Thu, 2 Jul 2026 00:56:12 +0200
+Subject: [PATCH] slimbus: qcom-ngd-ctrl: mask logical address in DEF_ACT_CHAN
+ payload
+
+The DEF_ACT_CHAN user-message packs the client's logical address into
+the low 5 bits of the first payload byte (the top 3 bits carry the data
+format). Codecs enumerated by the ADSP framer get logical addresses
+like 0xcb, which overflowed into the format field and corrupted the
+channel-definition request. Mask the address to 5 bits, matching what
+the downstream slim-msm-ngd driver sends on the same hardware.
+
+(cherry picked from commit ba745b4191af8fbb6b979540b08652d3b9037b43)
+---
+ drivers/slimbus/qcom-ngd-ctrl.c | 12 +++++++++++-
+ 1 file changed, 11 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/slimbus/qcom-ngd-ctrl.c b/drivers/slimbus/qcom-ngd-ctrl.c
+index cd8f55bb2f5bb..f68154fd11d82 100644
+--- a/drivers/slimbus/qcom-ngd-ctrl.c
++++ b/drivers/slimbus/qcom-ngd-ctrl.c
+@@ -1018,7 +1018,17 @@ static int qcom_slim_ngd_enable_stream(struct slim_stream_runtime *rt)
+ 		if (txn.msg->num_bytes == 0) {
+ 			int exp = 0, coef = 0;
+ 
+-			wbuf[txn.msg->num_bytes++] = sdev->laddr;
++			/*
++			 * In the DEF_ACT_CHAN user message this byte is
++			 * (data_format << 5) | (client_laddr & 0x1f) -- only
++			 * the low 5 bits hold the client's logical address.
++			 * Codecs assigned a laddr >= 0x20 (e.g. WCD9320 PGD
++			 * at 0xcb on msm8974) otherwise spill their high laddr
++			 * bits into the data-format field, so the framer
++			 * defines the channel with a bogus format and never
++			 * schedules data. Mask it (data_format 0 for audio).
++			 */
++			wbuf[txn.msg->num_bytes++] = sdev->laddr & 0x1f;
+ 			wbuf[txn.msg->num_bytes] = rt->bps >> 2 |
+ 						   (port->ch.aux_fmt << 6);
+ 

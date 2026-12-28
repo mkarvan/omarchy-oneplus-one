@@ -36,14 +36,22 @@ Tested on one OnePlus One (64 GB), on 2026-12-27, mostly for minutes at a time r
 | 3D graphics | Works (OpenGL ES 3.0). Rounded corners must stay off, [see below](docs/findings.md#rounded-corners-lock-up-the-graphics-chip) |
 | Wi-Fi | Works |
 | Starting by itself | Works after a restart, in about 50 seconds. A start from fully off and unplugged is not confirmed yet |
-| YouTube | Plays in Firefox, without sound |
+| Speaker | Works in apps |
+| Headphones, microphone | Headphones have settings but are untested, and plugging them in isn't noticed. No microphone |
+| YouTube | Plays in Firefox, with sound |
 | Other apps | Nearly all open. GNOME Web, and the Discord and X apps that use it, mostly fail: its 32-bit engine is broken |
+| Processor speed | About 2.3 GHz, with an [unmerged kernel change](docs/building.md#the-kernels) that also controls voltage |
+| Sleep | Falls asleep about 15 seconds after the screen goes dark, on battery. Waking by clock alarm works. Waking with the Power button, and the battery it saves, are untested |
+| PIN lock | Works in tests. Read [what it does and doesn't protect](#security) |
+| Bluetooth | Finds devices. Pairing is untested |
 | Scrolling | About 55 frames per second in simulated swipes |
-| Bluetooth | Finds devices. Pairing is untested, and the faster kernel blocks keyboards and file transfer for now |
-| Processor speed | About 2.3 GHz with an [experimental kernel](docs/building.md#experimental-faster-kernel), which this phone now uses. The standard one stays near 960 MHz |
-| Sound | Does not work: this kernel finds no sound hardware |
-| Sleep | Does not work, so expect short battery life. We have not measured it |
 | Calls, SMS, camera, GPS | Not set up. The phone apps are hidden |
+
+<p align="center">
+  <img src="docs/screenshots/phone-lock.png" width="200" alt="Lock screen with a number pad">
+  <img src="docs/screenshots/phone-set-pin.png" width="200" alt="Choosing a PIN">
+</p>
+<p align="center"><sub>The lock screen and the Set PIN app, on the phone.</sub></p>
 
 ## Try it in the emulator
 
@@ -77,7 +85,7 @@ on it that you want to keep.
 
 ## What we learned
 
-[docs/findings.md](docs/findings.md) has the problems and their fixes, among them two graphics driver bugs, a bootloader
+[docs/findings.md](docs/findings.md) has the problems and their fixes, among them three graphics driver bugs, a bootloader
 that rejects ordinary images, and a wallpaper that never appeared because the phone was too slow for its animation.
 
 ## In this repo
@@ -97,9 +105,14 @@ licenses. The scripts download each part from its own project instead. See [THIR
 
 ## Security
 
-The phone logs in by itself, and its user can run anything as root without a password. The USB cable also gives a logged-in
-console. **Anyone holding the phone or its cable has full control**, so don't keep anything private on it. No SSH server is
-turned on, and both accounts' passwords are locked.
+**Until you set a PIN**, the phone logs in by itself, its user can run anything as root without a password, and the USB cable gives a
+logged-in command line. Anyone holding the phone or its cable has full control.
+
+**Setting a PIN** in the Set PIN app turns on the lock screen, makes admin commands ask for the PIN, and closes the command line over
+USB. That stops someone who picks up the phone. It does not stop someone with a computer and some skill: the storage isn't encrypted and
+the bootloader is open. The same open door is [how you get back in](docs/flashing.md#forgotten-pin) after forgetting the PIN.
+
+No SSH server is turned on. Don't keep anything on the phone that you couldn't bear to lose or have read.
 
 ## License
 

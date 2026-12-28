@@ -1,0 +1,757 @@
+ASoC/ARM: dts: OnePlus One (bacon) sound, on top of the Fairphone 2 series
+- WCD9320: line outputs 1 and 3, RX3 path, volumes kept over stream restarts, stereo SLIM
+- bacon: codec wiring, YDA145 speaker amplifier (GPIO 73 then 77), sound card
+
+diff --git a/arch/arm/boot/dts/qcom/pm8941.dtsi b/arch/arm/boot/dts/qcom/pm8941.dtsi
+index aca0052a0..fa9e9f24d 100644
+--- a/arch/arm/boot/dts/qcom/pm8941.dtsi
++++ b/arch/arm/boot/dts/qcom/pm8941.dtsi
+@@ -104,6 +104,19 @@ smbb: charger@1000 {
+ 			chg_otg: otg-vbus { };
+ 		};
+ 
++		pm8941_clk_divs: clock-controller@5b00 {
++			compatible = "qcom,spmi-clkdiv";
++			reg = <0x5b00>;
++			#clock-cells = <1>;
++			qcom,num-clkdivs = <3>;
++			clocks = <&xo_board>;
++			clock-names = "xo";
++			clock-output-names = "pm8941_div_clk1",
++					     "pm8941_div_clk2",
++					     "pm8941_div_clk3";
++			status = "disabled";
++		};
++
+ 		pm8941_gpios: gpio@c000 {
+ 			compatible = "qcom,pm8941-gpio", "qcom,spmi-gpio";
+ 			reg = <0xc000>;
+diff --git a/arch/arm/boot/dts/qcom/qcom-msm8974pro-oneplus-bacon.dts b/arch/arm/boot/dts/qcom/qcom-msm8974pro-oneplus-bacon.dts
+index bfeade77b..b04659a16 100644
+--- a/arch/arm/boot/dts/qcom/qcom-msm8974pro-oneplus-bacon.dts
++++ b/arch/arm/boot/dts/qcom/qcom-msm8974pro-oneplus-bacon.dts
+@@ -4,6 +4,8 @@
+ #include "pm8941.dtsi"
+ #include <dt-bindings/input/input.h>
+ #include <dt-bindings/pinctrl/qcom,pmic-gpio.h>
++#include <dt-bindings/sound/qcom,q6afe.h>
++#include <dt-bindings/sound/qcom,q6asm.h>
+ 
+ / {
+ 	model = "OnePlus One";
+@@ -53,6 +55,73 @@ event-hall-sensor {
+ 		};
+ 	};
+ 
++	/* Yamaha YDA145 loudspeaker amplifier, between LINEOUT1 and LINEOUT3 */
++	speaker_amp: speaker-amplifier {
++		compatible = "simple-audio-amplifier";
++		enable-gpios = <&tlmm 77 GPIO_ACTIVE_HIGH>;
++		VCC-supply = <&vreg_speaker>;
++		sound-name-prefix = "SPK AMP";
++	};
++
++	vreg_speaker: vreg-speaker {
++		compatible = "regulator-fixed";
++		regulator-name = "vreg-speaker";
++		gpio = <&tlmm 73 GPIO_ACTIVE_HIGH>;
++		enable-active-high;
++		vin-supply = <&pm8941_5v>;
++	};
++
++	sound {
++		compatible = "qcom,msm8974-sndcard";
++		model = "OnePlus-One";
++		aux-devs = <&speaker_amp>;
++		audio-routing = "Headphone Jack", "HEADPHONE",
++				"SPK AMP INL", "LINEOUT1",
++				"SPK AMP INR", "LINEOUT3",
++				"Speaker", "SPK AMP OUTL",
++				"Speaker", "SPK AMP OUTR";
++
++		mm1-dai-link {
++			link-name = "MultiMedia1";
++			cpu {
++				sound-dai = <&q6asmdai MSM_FRONTEND_DAI_MULTIMEDIA1>;
++			};
++		};
++
++		mm2-dai-link {
++			link-name = "MultiMedia2";
++			cpu {
++				sound-dai = <&q6asmdai MSM_FRONTEND_DAI_MULTIMEDIA2>;
++			};
++		};
++
++		slim-dai-link {
++			link-name = "SLIM Playback";
++			cpu {
++				sound-dai = <&q6afedai SLIMBUS_0_RX>;
++			};
++			platform {
++				sound-dai = <&q6routing>;
++			};
++			codec {
++				sound-dai = <&wcd9320_codec 0>;
++			};
++		};
++
++		slim-capture-dai-link {
++			link-name = "SLIM Capture";
++			cpu {
++				sound-dai = <&q6afedai SLIMBUS_0_TX>;
++			};
++			platform {
++				sound-dai = <&q6routing>;
++			};
++			codec {
++				sound-dai = <&wcd9320_codec 1>;
++			};
++		};
++	};
++
+ 	vreg_boost: vreg-boost {
+ 		compatible = "regulator-fixed";
+ 
+@@ -255,6 +324,16 @@ gpio_keys_default: gpio-keys-active-state {
+ 		bias-disable;
+ 		power-source = <PM8941_GPIO_S3>;
+ 	};
++
++	codec_mclk: codec-mclk-state {
++		pins = "gpio15";
++		/* the divider clock drives the pin: output, not inverted */
++		function = "func1";
++		output-low;
++		bias-disable;
++		power-source = <PM8941_GPIO_S3>;
++		qcom,drive-strength = <PMIC_GPIO_STRENGTH_LOW>;
++	};
+ };
+ 
+ &pm8941_vib {
+@@ -624,3 +703,74 @@ &usb_hs1_phy {
+ 	extcon = <&smbb>;
+ 	qcom,init-seq = /bits/ 8 <0x1 0x64>;
+ };
++
++&apr {
++	status = "okay";
++};
++
++&q6asmdai {
++	dai@0 {
++		reg = <MSM_FRONTEND_DAI_MULTIMEDIA1>;
++		direction = <Q6ASM_DAI_RX>;
++	};
++
++	dai@1 {
++		reg = <MSM_FRONTEND_DAI_MULTIMEDIA2>;
++		direction = <Q6ASM_DAI_TX>;
++	};
++
++	dai@2 {
++		reg = <MSM_FRONTEND_DAI_MULTIMEDIA3>;
++		direction = <Q6ASM_DAI_RX>;
++	};
++};
++
++&pm8941_clk_divs {
++	status = "okay";
++	assigned-clocks = <&pm8941_clk_divs 1>;
++	assigned-clock-rates = <9600000>;
++};
++
++&slim_bam {
++	status = "okay";
++};
++
++&slimbus {
++	status = "okay";
++
++	slim@1 {
++		wcd_ifd: ifd@0,0 {
++			compatible = "slim217,a0";
++			reg = <0 0>;
++		};
++
++		wcd_pgd: codec@1,0 {
++			compatible = "slim217,a0";
++			reg = <1 0>;
++			#address-cells = <1>;
++			#size-cells = <0>;
++
++			ifd = <&wcd_ifd>;
++			clocks = <&pm8941_clk_divs 1>;
++			clock-names = "clk";
++			pinctrl-names = "default";
++			pinctrl-0 = <&codec_mclk>;
++			qcom,reset-gpio = <&tlmm 63 0>;
++			qcom,gpio-int2 = <&tlmm 72 0>;
++			qcom,clk-gpio = <&pm8941_gpios 15 0>;
++			qcom,codec-clk-rate = <9600000>;
++			vdd-buck-supply = <&pm8941_s2>;
++			vdd-tx-h-supply = <&pm8941_s3>;
++			vdd-rx-h-supply = <&pm8941_s3>;
++			vddpx-1-supply = <&pm8941_s3>;
++			vdd-a-1p2v-supply = <&pm8941_l1>;
++			vddcx-1-supply = <&pm8941_l1>;
++			vddcx-2-supply = <&pm8941_l1>;
++
++			wcd9320_codec: wcd {
++				compatible = "qcom,wcd9320";
++				#sound-dai-cells = <1>;
++			};
++		};
++	};
++};
+diff --git a/sound/soc/codecs/wcd9320-clsh.h b/sound/soc/codecs/wcd9320-clsh.h
+index 12493e183..4836efa0d 100644
+--- a/sound/soc/codecs/wcd9320-clsh.h
++++ b/sound/soc/codecs/wcd9320-clsh.h
+@@ -48,8 +48,38 @@ enum {
+ 
+ struct wcd_clsh_cdc_data {
+ 	u8 state;	/* reference count of active class-H users */
++	u8 lo_users;	/* reference count of active line outputs */
+ };
+ 
++/*
++ * Line outputs run from the buck at 1.8V and the NCP at fclk level 5,
++ * without the class-H block (downstream wcd9xxx_clsh_state_lo()).
++ */
++static inline void wcd_clsh_lo_supplies(struct snd_soc_component *component,
++					bool enable)
++{
++	if (enable) {
++		snd_soc_component_update_bits(component, 0x185, 0x02, 0x02);
++		snd_soc_component_update_bits(component, 0x184, 0xff, 0xe6);
++		snd_soc_component_update_bits(component, 0x181, 0x04, 0x04);
++		snd_soc_component_update_bits(component, 0x183, 0x04, 0x00);
++		snd_soc_component_update_bits(component, 0x183, 0x08, 0x00);
++		usleep_range(50, 100);
++		snd_soc_component_update_bits(component, 0x181, 0x80, 0x80);
++		snd_soc_component_update_bits(component, 0x194, 0x10, 0x00);
++		snd_soc_component_update_bits(component, 0x194, 0x0f, 0x05);
++		snd_soc_component_update_bits(component, 0x194, 0x20, 0x20);
++		snd_soc_component_update_bits(component, 0x192, 0x01, 0x01);
++		usleep_range(1000, 1200);
++		snd_soc_component_update_bits(component, 0x185, 0x01, 0x01);
++		snd_soc_component_update_bits(component, 0x185, 0xfc, 0x08);
++		snd_soc_component_update_bits(component, 0x181, 0x04, 0x00);
++	} else {
++		snd_soc_component_update_bits(component, 0x192, 0x01, 0x00);
++		snd_soc_component_update_bits(component, 0x181, 0x80, 0x00);
++	}
++}
++
+ static inline void wcd_clsh_supplies(struct snd_soc_component *component,
+ 				     bool enable)
+ {
+@@ -89,20 +119,38 @@ static inline void wcd_clsh_fsm(struct snd_soc_component *component,
+ 				struct wcd_clsh_cdc_data *cdc_clsh_d,
+ 				u8 req, u8 clsh_state, u8 clsh_event)
+ {
++	if (clsh_state == WCD_CLSH_STATE_LO) {
++		if (req == CLSH_REQ_ENABLE && clsh_event == WCD_CLSH_EVENT_PRE_DAC) {
++			if (cdc_clsh_d->lo_users++ == 0 && !cdc_clsh_d->state)
++				wcd_clsh_lo_supplies(component, true);
++		} else if (req == CLSH_REQ_DISABLE &&
++			   clsh_event == WCD_CLSH_EVENT_POST_PA) {
++			if (cdc_clsh_d->lo_users && --cdc_clsh_d->lo_users == 0 &&
++			    !cdc_clsh_d->state)
++				wcd_clsh_lo_supplies(component, false);
++		}
++		return;
++	}
++
+ 	/* Bring the shared supplies up before the DAC, down after the PA. */
+ 	if (req == CLSH_REQ_ENABLE && clsh_event == WCD_CLSH_EVENT_PRE_DAC) {
+ 		if (cdc_clsh_d->state++ == 0)
+ 			wcd_clsh_supplies(component, true);
+ 	} else if (req == CLSH_REQ_DISABLE &&
+ 		   clsh_event == WCD_CLSH_EVENT_POST_PA) {
+-		if (cdc_clsh_d->state && --cdc_clsh_d->state == 0)
++		if (cdc_clsh_d->state && --cdc_clsh_d->state == 0) {
+ 			wcd_clsh_supplies(component, false);
++			/* a line output is still playing: give it its rails back */
++			if (cdc_clsh_d->lo_users)
++				wcd_clsh_lo_supplies(component, true);
++		}
+ 	}
+ }
+ 
+ static inline void wcd_clsh_init(struct wcd_clsh_cdc_data *clsh)
+ {
+ 	clsh->state = 0;
++	clsh->lo_users = 0;
+ }
+ 
+ #endif /* __WCD9320_CLSH_H__ */
+diff --git a/sound/soc/codecs/wcd9320-slim.c b/sound/soc/codecs/wcd9320-slim.c
+index 97db31d1f..c9eee0d73 100644
+--- a/sound/soc/codecs/wcd9320-slim.c
++++ b/sound/soc/codecs/wcd9320-slim.c
+@@ -54,14 +54,10 @@ static int wcd9320_parse_dt(struct wcd9320 *wcd)
+ 		return -EINVAL;
+ 	}
+ 
+-	wcd->clk_gpio = of_get_named_gpio(np, "qcom,clk-gpio", 0);
+-	if (!gpio_is_valid(wcd->clk_gpio)) {
+-		dev_err(dev, "CLK gpio missing in DT\n");
+-		return -EINVAL;
+-	}
+-
+-	gpio_request(wcd->clk_gpio, "WCD CLK");
+-	gpio_direction_output(wcd->clk_gpio, 1);
++	/*
++	 * The MCLK pin belongs to pinctrl, which routes the divider clock to
++	 * it. Driving it as a GPIO here overrides the clock with a level.
++	 */
+ 
+ 	ret = of_property_read_u32(np, "qcom,codec-clk-rate", &wcd->codec_clk_rate);
+ 	if (ret) {
+@@ -75,8 +71,8 @@ static int wcd9320_parse_dt(struct wcd9320 *wcd)
+ 	}
+ 	wcd->codec_clk = devm_clk_get(dev, "clk");
+ 	if (IS_ERR(wcd->codec_clk)) {
+-		dev_err(dev, "Unable to find codec clk\n");
+-		return -EINVAL;
++		return dev_err_probe(dev, PTR_ERR(wcd->codec_clk),
++				     "Unable to find codec clk\n");
+ 	}
+ 
+ 	clk_set_rate(wcd->codec_clk, wcd->codec_clk_rate);
+@@ -274,7 +270,7 @@ static int wcd9320_slim_probe(struct slim_device *slim)
+ 	struct wcd9320 *wcd;
+ 	int ret = 0;
+ 
+-	pr_err("DEBUG:: %x: %x: %x: %x\n",
++	dev_dbg(dev, "%x: %x: %x: %x\n",
+ 			slim->e_addr.instance,
+ 			slim->e_addr.dev_index,
+ 			slim->e_addr.prod_code,
+diff --git a/sound/soc/codecs/wcd9320.c b/sound/soc/codecs/wcd9320.c
+index cb397afea..0bba2035d 100644
+--- a/sound/soc/codecs/wcd9320.c
++++ b/sound/soc/codecs/wcd9320.c
+@@ -12,7 +12,6 @@
+  * GNU General Public License for more details.
+  */
+ 
+-#define DEBUG 1
+ #include <linux/module.h>
+ #include <linux/init.h>
+ #include <linux/slab.h>
+@@ -346,7 +345,7 @@ enum {
+ 	SRC_IN_LO4,
+ };
+ 
+-static const DECLARE_TLV_DB_SCALE(digital_gain, 0, 1, 0);
++static const DECLARE_TLV_DB_SCALE(rx_digital_gain, -8400, 100, 0);
+ static const DECLARE_TLV_DB_SCALE(analog_gain, 0, 25, 1);
+ 
+ static int wcd9320_config_compander(struct snd_soc_dapm_widget *w, struct snd_kcontrol *kcontrol, int event);
+@@ -972,7 +971,7 @@ static int wcd9320_codec_enable_rx_bias(struct snd_soc_dapm_widget *w,
+ 		}
+ 		break;
+ 	case SND_SOC_DAPM_POST_PMD:
+-		if (--wcd->rx_bias_count)
++		if (--wcd->rx_bias_count == 0)
+ 			snd_soc_component_update_bits(component, WCD9XXX_A_RX_COM_BIAS,
+ 						      0x80, 0x00);
+ 		break;
+@@ -1110,6 +1109,7 @@ static int wcd9320_codec_enable_interpolator(struct snd_soc_dapm_widget *w,
+ 		struct snd_kcontrol *kcontrol, int event)
+ {
+ 	struct snd_soc_component *component = snd_soc_dapm_to_component(w->dapm);
++	struct wcd9320_priv *wcd = dev_get_drvdata(component->dev);
+ 
+ 	switch (event) {
+ 	case SND_SOC_DAPM_PRE_PMU:
+@@ -1123,15 +1123,93 @@ static int wcd9320_codec_enable_interpolator(struct snd_soc_dapm_widget *w,
+ 		if ((w->shift) < ARRAY_SIZE(rx_digital_gain_reg))
+ 			snd_soc_component_write(component,
+ 				  rx_digital_gain_reg[w->shift],
+-				  snd_soc_component_read(component,
+-				  rx_digital_gain_reg[w->shift])
+-				  );
++				  (u8)wcd->rx_gain[w->shift]);
+ 	break;
+ 	};
+ 
+ 	return 0;
+ }
+ 
++static int wcd9320_codec_enable_lineout(struct snd_soc_dapm_widget *w,
++		struct snd_kcontrol *kcontrol, int event)
++{
++	struct snd_soc_component *component = snd_soc_dapm_to_component(w->dapm);
++	unsigned int gain_reg = w->shift ? WCD9320_A_RX_LINE_3_GAIN :
++					   WCD9320_A_RX_LINE_1_GAIN;
++
++	switch (event) {
++	case SND_SOC_DAPM_PRE_PMU:
++		snd_soc_component_update_bits(component, gain_reg, 0x40, 0x40);
++		break;
++	case SND_SOC_DAPM_POST_PMU:
++		/* click-and-pop ramp */
++		usleep_range(5000, 5100);
++		break;
++	case SND_SOC_DAPM_POST_PMD:
++		snd_soc_component_update_bits(component, gain_reg, 0x40, 0x00);
++		usleep_range(5000, 5100);
++		break;
++	}
++
++	return 0;
++}
++
++static int wcd9320_lineout_dac_event(struct snd_soc_dapm_widget *w,
++		struct snd_kcontrol *kcontrol, int event)
++{
++	struct snd_soc_component *component = snd_soc_dapm_to_component(w->dapm);
++	struct wcd9320_priv *wcd = dev_get_drvdata(component->dev);
++
++	switch (event) {
++	case SND_SOC_DAPM_PRE_PMU:
++		wcd_clsh_fsm(component, &wcd->clsh_d, CLSH_REQ_ENABLE,
++			     WCD_CLSH_STATE_LO, WCD_CLSH_EVENT_PRE_DAC);
++		snd_soc_component_update_bits(component, w->reg, 0x40, 0x40);
++		break;
++	case SND_SOC_DAPM_POST_PMD:
++		snd_soc_component_update_bits(component, w->reg, 0x40, 0x00);
++		wcd_clsh_fsm(component, &wcd->clsh_d, CLSH_REQ_DISABLE,
++			     WCD_CLSH_STATE_LO, WCD_CLSH_EVENT_POST_PA);
++		break;
++	}
++
++	return 0;
++}
++
++/*
++ * RX digital volumes are kept here: the stream start/stop code pulls the
++ * registers to the floor, so they do not hold what the user asked for.
++ */
++static int wcd9320_rx_gain_get(struct snd_kcontrol *kcontrol,
++			       struct snd_ctl_elem_value *ucontrol)
++{
++	struct snd_soc_component *component = snd_soc_kcontrol_component(kcontrol);
++	struct wcd9320_priv *wcd = dev_get_drvdata(component->dev);
++	struct soc_mixer_control *mc = (void *)kcontrol->private_value;
++
++	ucontrol->value.integer.value[0] = wcd->rx_gain[mc->reg] + 84;
++	return 0;
++}
++
++static int wcd9320_rx_gain_put(struct snd_kcontrol *kcontrol,
++			       struct snd_ctl_elem_value *ucontrol)
++{
++	struct snd_soc_component *component = snd_soc_kcontrol_component(kcontrol);
++	struct wcd9320_priv *wcd = dev_get_drvdata(component->dev);
++	struct soc_mixer_control *mc = (void *)kcontrol->private_value;
++	long val = ucontrol->value.integer.value[0];
++
++	if (val < 0 || val > mc->max)
++		return -EINVAL;
++	if (wcd->rx_gain[mc->reg] == val - 84)
++		return 0;
++
++	wcd->rx_gain[mc->reg] = val - 84;
++	snd_soc_component_write(component, rx_digital_gain_reg[mc->reg],
++				(u8)wcd->rx_gain[mc->reg]);
++	return 1;
++}
++
+ static int wcd9320_codec_enable_spk_pa(struct snd_soc_dapm_widget *w,
+ 		struct snd_kcontrol *kcontrol, int event)
+ {
+@@ -1305,6 +1383,33 @@ static const struct snd_soc_dapm_route wcd9320_audio_map[] = {
+ 	{"RX1 MIX1 INP1", "RX1", "SLIM RX1"},
+ 	{"RX2 MIX1 INP1", "RX2", "SLIM RX2"},
+ 
++	/* Line outputs 1 and 3 (RX3) */
++	{"LINEOUT1", NULL, "LINEOUT1 PA"},
++	{"LINEOUT3", NULL, "LINEOUT3 PA"},
++	{"LINEOUT1 PA", NULL, "LINEOUT1 DAC"},
++	{"LINEOUT3 PA", NULL, "LINEOUT3 DAC"},
++	{"LINEOUT1 DAC", NULL, "RX3 MIX1"},
++	{"LINEOUT3 DAC", NULL, "RDAC5 MUX"},
++	{"RDAC5 MUX", "DEM3_INV", "RX3 MIX1"},
++	{"LINEOUT1 DAC", NULL, "RX_BIAS"},
++	{"LINEOUT3 DAC", NULL, "RX_BIAS"},
++	{"RX3 MIX1", NULL, "RX3 MIX1 INP1"},
++	{"RX3 MIX1", NULL, "RX3 MIX1 INP2"},
++	{"RX3 MIX1 INP1", "RX1", "SLIM RX1"},
++	{"RX3 MIX1 INP1", "RX2", "SLIM RX2"},
++	{"RX3 MIX1 INP1", "RX3", "SLIM RX3"},
++	{"RX3 MIX1 INP1", "RX4", "SLIM RX4"},
++	{"RX3 MIX1 INP1", "RX5", "SLIM RX5"},
++	{"RX3 MIX1 INP1", "RX6", "SLIM RX6"},
++	{"RX3 MIX1 INP1", "RX7", "SLIM RX7"},
++	{"RX3 MIX1 INP2", "RX1", "SLIM RX1"},
++	{"RX3 MIX1 INP2", "RX2", "SLIM RX2"},
++	{"RX3 MIX1 INP2", "RX3", "SLIM RX3"},
++	{"RX3 MIX1 INP2", "RX4", "SLIM RX4"},
++	{"RX3 MIX1 INP2", "RX5", "SLIM RX5"},
++	{"RX3 MIX1 INP2", "RX6", "SLIM RX6"},
++	{"RX3 MIX1 INP2", "RX7", "SLIM RX7"},
++
+ 	/* Speaker (RX7 / SPK) path */
+ 	{"SPK_OUT", NULL, "SPK PA"},
+ 	{"SPK PA", NULL, "SPK DAC"},
+@@ -1316,7 +1421,7 @@ static const struct snd_soc_dapm_route wcd9320_audio_map[] = {
+ 
+ 	{"RX7 MIX1", NULL, "RX7 MIX1 INP1"},
+ 	{"RX7 MIX1", NULL, "RX7 MIX1 INP2"},
+-	{"AIF1 CAP", NULL, "RX7 MIX1"},
++	{"AIF1 CAP", NULL, "RX3 MIX1"},
+ 
+ 	{"RX7 MIX1 INP1", "RX1", "SLIM RX1"},
+ 	{"RX7 MIX1 INP1", "RX2", "SLIM RX2"},
+@@ -1343,10 +1448,18 @@ static const struct soc_enum rx_hph_mode_mux_enum =
+ 			    rx_hph_mode_mux_text);
+ 
+ static const struct snd_kcontrol_new wcd9320_snd_controls[] = {
+-	SOC_SINGLE_S8_TLV("RX1 Digital Volume", WCD9320_A_CDC_RX1_VOL_CTL_B2_CTL,
+-		-84, 40, digital_gain),
+-	SOC_SINGLE_S8_TLV("RX2 Digital Volume", WCD9320_A_CDC_RX2_VOL_CTL_B2_CTL,
+-		-84, 40, digital_gain),
++	SOC_SINGLE_EXT_TLV("RX1 Digital Volume", 0, 0, 84, 0,
++		wcd9320_rx_gain_get, wcd9320_rx_gain_put, rx_digital_gain),
++	SOC_SINGLE_EXT_TLV("RX2 Digital Volume", 1, 0, 84, 0,
++		wcd9320_rx_gain_get, wcd9320_rx_gain_put, rx_digital_gain),
++	SOC_SINGLE_EXT_TLV("RX3 Digital Volume", 2, 0, 84, 0,
++		wcd9320_rx_gain_get, wcd9320_rx_gain_put, rx_digital_gain),
++	SOC_SINGLE_EXT_TLV("RX7 Digital Volume", 6, 0, 84, 0,
++		wcd9320_rx_gain_get, wcd9320_rx_gain_put, rx_digital_gain),
++	SOC_SINGLE_TLV("LINEOUT1 Volume", WCD9320_A_RX_LINE_1_GAIN, 0, 20, 1,
++		line_gain),
++	SOC_SINGLE_TLV("LINEOUT3 Volume", WCD9320_A_RX_LINE_3_GAIN, 0, 20, 1,
++		line_gain),
+ 
+ 	SOC_ENUM("TX1 HPF cut off", cf_dec1_enum),
+ 	SOC_ENUM("TX2 HPF cut off", cf_dec2_enum),
+@@ -1680,6 +1793,22 @@ static const struct soc_enum rx_mix1_inp1_chain_enum =
+ static const struct soc_enum rx2_mix1_inp1_chain_enum =
+ 	SOC_ENUM_SINGLE(WCD9320_A_CDC_CONN_RX2_B1_CTL, 0, 12, rx_mix1_text);
+ 
++static const struct soc_enum rx3_mix1_inp1_chain_enum =
++	SOC_ENUM_SINGLE(WCD9320_A_CDC_CONN_RX3_B1_CTL, 0, 12, rx_mix1_text);
++static const struct soc_enum rx3_mix1_inp2_chain_enum =
++	SOC_ENUM_SINGLE(WCD9320_A_CDC_CONN_RX3_B1_CTL, 4, 12, rx_mix1_text);
++static const struct snd_kcontrol_new rx3_mix1_inp1_mux =
++	SOC_DAPM_ENUM("RX3 MIX1 INP1 Mux", rx3_mix1_inp1_chain_enum);
++static const struct snd_kcontrol_new rx3_mix1_inp2_mux =
++	SOC_DAPM_ENUM("RX3 MIX1 INP2 Mux", rx3_mix1_inp2_chain_enum);
++
++/* LINEOUT3 can play RX3 inverted, for a differential pair with LINEOUT1 */
++static const char * const rdac5_text[] = { "DEM4", "DEM3_INV" };
++static const struct soc_enum rdac5_enum =
++	SOC_ENUM_SINGLE(WCD9320_A_CDC_CONN_MISC, 2, 2, rdac5_text);
++static const struct snd_kcontrol_new rdac5_mux =
++	SOC_DAPM_ENUM("RDAC5 MUX Mux", rdac5_enum);
++
+ static const struct soc_enum rx7_mix1_inp1_chain_enum =
+ 	SOC_ENUM_SINGLE(WCD9320_A_CDC_CONN_RX7_B1_CTL, 0, 12, rx_mix1_text);
+ static const struct soc_enum rx7_mix1_inp2_chain_enum =
+@@ -1844,6 +1973,30 @@ static const struct snd_soc_dapm_widget wcd9320_dapm_widgets[] = {
+ 	SND_SOC_DAPM_MUX("RX7 MIX1 INP2", SND_SOC_NOPM, 0, 0,
+ 		&rx7_mix1_inp2_mux),
+ 
++	/* Line outputs 1 and 3 (RX3) */
++	SND_SOC_DAPM_OUTPUT("LINEOUT1"),
++	SND_SOC_DAPM_OUTPUT("LINEOUT3"),
++	SND_SOC_DAPM_PGA_E("LINEOUT1 PA", WCD9320_A_RX_LINE_CNP_EN, 0, 0, NULL, 0,
++		wcd9320_codec_enable_lineout, SND_SOC_DAPM_PRE_PMU |
++		SND_SOC_DAPM_POST_PMU | SND_SOC_DAPM_POST_PMD),
++	SND_SOC_DAPM_DAC_E("LINEOUT1 DAC", NULL, WCD9320_A_RX_LINE_1_DAC_CTL, 7, 0,
++		wcd9320_lineout_dac_event,
++		SND_SOC_DAPM_PRE_PMU | SND_SOC_DAPM_POST_PMD),
++	SND_SOC_DAPM_PGA_E("LINEOUT3 PA", WCD9320_A_RX_LINE_CNP_EN, 2, 0, NULL, 0,
++		wcd9320_codec_enable_lineout, SND_SOC_DAPM_PRE_PMU |
++		SND_SOC_DAPM_POST_PMU | SND_SOC_DAPM_POST_PMD),
++	SND_SOC_DAPM_DAC_E("LINEOUT3 DAC", NULL, WCD9320_A_RX_LINE_3_DAC_CTL, 7, 0,
++		wcd9320_lineout_dac_event,
++		SND_SOC_DAPM_PRE_PMU | SND_SOC_DAPM_POST_PMD),
++	SND_SOC_DAPM_MUX("RDAC5 MUX", SND_SOC_NOPM, 0, 0, &rdac5_mux),
++	SND_SOC_DAPM_MIXER_E("RX3 MIX1", WCD9320_A_CDC_CLK_RX_B1_CTL, 2, 0, NULL,
++		0, wcd9320_codec_enable_interpolator,
++		SND_SOC_DAPM_PRE_PMU | SND_SOC_DAPM_POST_PMU),
++	SND_SOC_DAPM_MUX("RX3 MIX1 INP1", SND_SOC_NOPM, 0, 0,
++		&rx3_mix1_inp1_mux),
++	SND_SOC_DAPM_MUX("RX3 MIX1 INP2", SND_SOC_NOPM, 0, 0,
++		&rx3_mix1_inp2_mux),
++
+ };
+ 
+ static int wcd9320_get_channel_map(const struct snd_soc_dai *dai,
+@@ -1867,7 +2020,7 @@ static int wcd9320_get_channel_map(const struct snd_soc_dai *dai,
+ 		}
+ 		list_for_each_entry(ch, &wcd->dai[dai->id].wcd_slim_ch_list,
+ 				    list) {
+-			dev_err(wcd->dev, "slot_num %u ch->ch_num %d\n",
++			dev_dbg(wcd->dev, "slot_num %u ch->ch_num %d\n",
+ 				i, ch->ch_num);
+ 			rx_slot[i++] = ch->ch_num;
+ 		}
+@@ -2168,8 +2321,10 @@ static int wcd9320_trigger(struct snd_pcm_substream *substream, int cmd,
+ 			 * before audio. Re-enabled below once everything has
+ 			 * settled with the gain still floored.
+ 			 */
+-			regmap_update_bits(wcd->regmap, WCD9320_A_SPKR_DRV_EN,
+-					   0x80, 0x00);
++			if (en & BIT(6))
++				regmap_update_bits(wcd->regmap,
++						   WCD9320_A_SPKR_DRV_EN,
++						   0x80, 0x00);
+ 		}
+ 		/*
+ 		 * Re-write the codec-side SLIM port config (channel map +
+@@ -2201,13 +2356,16 @@ static int wcd9320_trigger(struct snd_pcm_substream *substream, int cmd,
+ 			/* let the start-of-stream garbage flush */
+ 			msleep(20);
+ 			/* PA back on while the input is settled and floored */
+-			regmap_update_bits(wcd->regmap, WCD9320_A_SPKR_DRV_EN,
+-					   0x80, 0x80);
++			if (en & BIT(6))
++				regmap_update_bits(wcd->regmap,
++						   WCD9320_A_SPKR_DRV_EN,
++						   0x80, 0x80);
+ 			usleep_range(2000, 2500);
+ 			for (i = 0; i < WCD9320_NUM_INTERPOLATORS; i++)
+ 				if (en & BIT(i))
+ 					regmap_write(wcd->regmap,
+-						rx_digital_gain_reg[i], 0);
++						rx_digital_gain_reg[i],
++						(u8)wcd->rx_gain[i]);
+ 		}
+ 		break;
+ 	case SNDRV_PCM_TRIGGER_STOP:
+@@ -2233,6 +2391,9 @@ static int wcd9320_trigger(struct snd_pcm_substream *substream, int cmd,
+ 		}
+ 		slim_stream_disable(dai_data->sruntime);
+ 		slim_stream_unprepare(dai_data->sruntime);
++		/* the channels are closed: nothing left for the widget to wait for */
++		dai_data->ch_mask = 0;
++		wake_up(&dai_data->dai_wait);
+ 		break;
+ 	}
+ 
+@@ -2293,10 +2454,19 @@ static int wcd9320_hw_params(struct snd_pcm_substream *substream,
+ 	 * downstream taiko_set_rxsb_port_format() and the working reference's
+ 	 * live value (0x3AE = 0x02 for 16-bit playback).
+ 	 */
+-	if (substream->stream == SNDRV_PCM_STREAM_PLAYBACK)
+-		snd_soc_component_update_bits(component,
+-			WCD9320_A_CDC_CONN_RX_SB_B1_CTL, 0x03,
+-			wcd->dai[dai->id].bit_width == 16 ? 0x02 : 0x00);
++	if (substream->stream == SNDRV_PCM_STREAM_PLAYBACK) {
++		struct wcd_slim_ch *ch;
++
++		list_for_each_entry(ch, &wcd->dai[dai->id].wcd_slim_ch_list, list) {
++			unsigned int port = ch->port - WCD9320_RX_PORT_START_NUMBER;
++			unsigned int shift = (port % 4) * 2;
++
++			snd_soc_component_update_bits(component,
++				WCD9320_A_CDC_CONN_RX_SB_B1_CTL + port / 4,
++				0x03 << shift,
++				(wcd->dai[dai->id].bit_width == 16 ? 0x02 : 0x00) << shift);
++		}
++	}
+ 	return 0;
+ }
+ 
+@@ -2682,8 +2852,9 @@ static int wcd9320_codec_probe(struct snd_soc_component *component)
+ 	 */
+ 	list_add_tail(&wcd->slim_data->tx_chs[2].list,
+ 		      &wcd->dai[AIF1_CAP].wcd_slim_ch_list);
+-	/* Tap RX1 MIX1 (RMIX1) onto the loopback TX channel. */
+-	snd_soc_component_write(component, WCD9320_A_CDC_CONN_TX_SB_B3_CTL, 0x01);
++	/* Tap RX3 MIX1 (RMIX3) onto the loopback TX channel. */
++	snd_soc_component_update_bits(component, WCD9320_A_CDC_CONN_TX_SB_B3_CTL,
++				      0x0f, 0x03);
+ 
+ 	return 0;
+ }
+@@ -2743,6 +2914,8 @@ static int wcd9320_probe(struct platform_device *pdev)
+ 	wcd->intf_type = control->intf_type;
+ 	wcd->dev = dev;
+ 	wcd->codec_clk = control->codec_clk;
++	/* silent until a volume is set */
++	memset(wcd->rx_gain, -84, sizeof(wcd->rx_gain));
+ 
+ 	mutex_init(&wcd->codec_bg_clk_lock);
+ 	mutex_init(&wcd->master_bias_lock);
+diff --git a/sound/soc/codecs/wcd9320.h b/sound/soc/codecs/wcd9320.h
+index 87ccb8142..6bd174cbd 100644
+--- a/sound/soc/codecs/wcd9320.h
++++ b/sound/soc/codecs/wcd9320.h
+@@ -131,6 +131,7 @@ struct wcd9320 {
+ #define WCD9XXX_RCO_CALIBRATION_DELAY_INC_US 5000
+ 
+ struct wcd9320_priv {
++	s8 rx_gain[7];	/* RX digital volumes, dB */
+ 	struct device *dev;
+ 	struct regmap *regmap;
+ 	struct regmap_irq_chip_data *irq_data;
+diff --git a/sound/soc/qcom/msm8974.c b/sound/soc/qcom/msm8974.c
+index 399622a38..d0d5ed592 100644
+--- a/sound/soc/qcom/msm8974.c
++++ b/sound/soc/qcom/msm8974.c
+@@ -9,6 +9,7 @@
+ 
+ #include <dt-bindings/sound/qcom,q6afe.h>
+ #include <linux/module.h>
++#include <linux/of.h>
+ #include <linux/platform_device.h>
+ #include <sound/core.h>
+ #include <sound/pcm.h>
+@@ -190,15 +191,21 @@ static int msm8974_be_hw_params_fixup(struct snd_soc_pcm_runtime *rtd,
+ 
+ 	rate->min = rate->max = DEFAULT_SAMPLE_RATE_48K;
+ 	/*
+-	 * The wcd9320 codec provisions a single SLIM data channel per
+-	 * direction (RX ch 144 for playback); the working downstream stack
+-	 * runs this backend at num_ch 1 (taiko_hw_params: "num_ch 1"). Forcing
+-	 * the AFE port to 2 channels while the bus carries one channel's worth
+-	 * of slots makes the ADSP push twice the provisioned data rate onto
+-	 * the SLIM channel -> continuous corruption (crackle). Match the
+-	 * codec's channel allocation.
++	 * The AFE port must run as many channels as the codec has SLIM
++	 * channels in use, or the bus carries the wrong data rate. For
++	 * playback that follows the "SLIM RXn MUX" controls.
+ 	 */
+ 	channels->min = channels->max = 1;
++	if (snd_soc_rtd_to_cpu(rtd, 0)->id == SLIMBUS_0_RX) {
++		u32 rx_ch[SLIM_MAX_RX_PORTS], tx_ch[SLIM_MAX_TX_PORTS];
++		u32 rx_cnt = 0, tx_cnt = 0;
++
++		snd_soc_dai_get_channel_map(snd_soc_rtd_to_codec(rtd, 0),
++					    &tx_cnt, tx_ch, &rx_cnt, rx_ch);
++		if (!rx_cnt)
++			return -EINVAL;
++		channels->min = channels->max = min(rx_cnt, 2U);
++	}
+ 	snd_mask_set_format(fmt, SNDRV_PCM_FORMAT_S16_LE);
+ 
+ 	return 0;
+@@ -264,7 +271,17 @@ static int msm8974_snd_platform_probe(struct platform_device *pdev)
+ 
+ 	msm8974_add_ops(card);
+ 
+-	return devm_snd_soc_register_card(dev, card);
++	ret = devm_snd_soc_register_card(dev, card);
++	if (ret)
++		return ret;
++
++	/* the vendor's setting for the loudspeaker amplifier, never above it */
++	if (of_machine_is_compatible("oneplus,bacon")) {
++		snd_soc_limit_volume(card, "LINEOUT1 Volume", 13);
++		snd_soc_limit_volume(card, "LINEOUT3 Volume", 13);
++	}
++
++	return 0;
+ }
+ 
+ static const struct of_device_id msm8974_snd_device_id[] = {

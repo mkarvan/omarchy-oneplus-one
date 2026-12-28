@@ -4,7 +4,13 @@ set -e
 modprobe libcomposite; modprobe usb_f_acm || true
 mountpoint -q /sys/kernel/config || mount -t configfs none /sys/kernel/config
 g=/sys/kernel/config/usb_gadget/g1
-[ -d $g ] && exit 0
+closed() { [ -e /etc/omarchy-phone/usb-closed ]; }
+if [ -d $g ]; then
+  if closed; then echo "" > $g/UDC || true
+  elif [ -z "$(cat $g/UDC)" ]; then ls /sys/class/udc | head -1 > $g/UDC; fi
+  exit 0
+fi
+closed && exit 0
 mkdir -p $g && mkdir -p $g/strings/0x409 $g/configs/c.1/strings/0x409 $g/functions/acm.usb0
 echo 0x1d6b > $g/idVendor; echo 0x0104 > $g/idProduct
 echo "OnePlus One test image" > $g/strings/0x409/product

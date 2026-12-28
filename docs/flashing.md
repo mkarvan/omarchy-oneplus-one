@@ -1,7 +1,8 @@
 # Putting it on a OnePlus One
 
 **This erases the phone.** You need the 2014 OnePlus One (codename `bacon`) with an unlocked bootloader. These steps were done on
-one phone, a 64 GB model. Nobody can promise that yours will behave the same.
+one phone, a 64 GB model, with an earlier build. The current files have been built and emulated, but not yet installed from
+scratch. Nobody can promise that yours will behave the same.
 
 Use `fastboot` 33.0.3. Version 37.0.3 hangs at "Fetching super" with this phone. `scripts/fetch-sources.sh` downloads the right one on a Mac:
 
@@ -28,7 +29,7 @@ fb boot out/omarchy/lk2nd.img
 Wait about 12 seconds.
 
 ```bash
-fb boot out/omarchy/boot.img
+fb boot out/kernel/boot.img
 ```
 
 Scrolling text comes first, and the home screen can take up to two minutes. Use it like this for a while before step 3. After a
@@ -54,7 +55,7 @@ Wait about 12 seconds. lk2nd now answers `fastboot`, and puts itself and our ker
 fb flash lk2nd out/omarchy/lk2nd.img
 ```
 ```bash
-fb flash boot out/omarchy/boot.img
+fb flash boot out/kernel/boot.img
 ```
 ```bash
 fb reboot
@@ -65,9 +66,33 @@ fb reboot
 From the original Fastboot Mode (Volume Up and Power), `fb flash boot android-boot.img` restores the startup software. Android itself
 is a separate matter: step 1 erased its data, so expect to set it up from new.
 
+## Forgotten PIN
+
+Go to Fastboot Mode, start lk2nd as in step 3, and put the rescue kernel in place:
+
+```bash
+fb flash boot out/kernel/boot-rescue.img
+```
+```bash
+fb reboot
+```
+
+It gives a root command line over USB, with the phone's system under `/root`. If `/boot/good-boot.img` exists on the phone, it also puts that
+kernel back for the next start. Otherwise, flash `out/kernel/boot.img` again afterwards. On that command line:
+
+```bash
+chroot /root /usr/bin/usermod -p '!' phone
+rm -f /root/etc/omarchy-phone/pin-set /root/etc/omarchy-phone/usb-closed
+echo 'phone ALL=(ALL) NOPASSWD: ALL' > /root/etc/sudoers.d/phone
+chroot /root /usr/bin/systemctl enable serial-getty@ttyGS0
+sync; reboot -f
+```
+
 ## Talking to the phone
 
-With the cable in, the phone shows up as a serial port, and `scripts/phone-run.py 'command'` runs a command on it.
+With the cable in and no PIN set, the phone shows up as a serial port, and `scripts/phone-run.py 'command'` runs a command on it.
 `scripts/phone-put.sh` and `scripts/phone-send.py` copy small and large files. These look for a port with a Mac's naming.
+
+After setting a PIN, `sudo omarchy-phone-usb on` on the phone opens this again.
 
 If the phone freezes, hold Power for 10 to 15 seconds.

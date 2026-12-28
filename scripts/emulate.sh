@@ -13,6 +13,8 @@ printf 'export MESA_GLES_VERSION_OVERRIDE=3.0\n' > m/etc/profile.d/emu.sh
 # serial login for collecting logs
 mkdir -p m/etc/systemd/system/serial-getty@ttyAMA0.service.d
 printf '[Service]\nExecStart=\nExecStart=-/usr/bin/agetty --autologin phone --keep-baud 115200 %%I vt220\n' > m/etc/systemd/system/serial-getty@ttyAMA0.service.d/a.conf
+# the emulator has no charger to report, so tell the sleep service to stay awake
+install -d -o 1000 -g 1000 m/home/phone/.local/state/omarchy/indicators; touch m/home/phone/.local/state/omarchy/indicators/stay-awake
 umount m
 SZ=$(stat -c %s r.ext4); truncate -s $((SZ+4194304)) disk.img
 echo 'label: gpt

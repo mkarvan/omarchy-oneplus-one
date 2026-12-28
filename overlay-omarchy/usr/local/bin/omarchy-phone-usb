@@ -1,0 +1,8 @@
+#!/bin/bash
+# root: omarchy-phone-usb on|off   the command line over the USB cable
+set -e; D=/etc/omarchy-phone; [ "$(id -u)" = 0 ] || { echo "needs sudo"; exit 1; }
+case $1 in
+ off) [ -e $D/pin-set ] || { echo "set a PIN first"; exit 2; }; touch $D/usb-closed; systemctl disable -q serial-getty@ttyGS0; systemctl stop --no-block serial-getty@ttyGS0; echo "" > /sys/kernel/config/usb_gadget/g1/UDC || true; echo closed ;;
+ on) rm -f $D/usb-closed; systemctl enable -q serial-getty@ttyGS0; systemctl restart usb-console; systemctl start --no-block serial-getty@ttyGS0; echo open ;;
+ *) [ -e $D/usb-closed ] && echo closed || echo open ;;
+esac

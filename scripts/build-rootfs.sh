@@ -57,6 +57,8 @@ for p in linux-postmarketos-qcom-msm8974 firmware-oneplus-bacon-adsp firmware-on
    if [ -d lib ]; then cp -a lib/. $R/usr/lib/; fi)
 done | tee $O/phone-packages.txt
 KV=$(ls $R/usr/lib/modules); echo "kernel $KV"
+# the sound bus driver is not in the packaged kernel; built by scripts/build-kernel-cpu.sh with SOUND=1
+[ ! -f $W/out/kernel/slim-qcom-ngd-ctrl.ko ] || install -Dm644 $W/out/kernel/slim-qcom-ngd-ctrl.ko $R/usr/lib/modules/$KV/updates/slim-qcom-ngd-ctrl.ko
 chroot $R depmod $KV
 
 if [ "${OMARCHY:-0}" = 1 ]; then echo "## omarchy layer"; . $W/scripts/omarchy-layer.sh; fi

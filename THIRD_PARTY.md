@@ -7,7 +7,10 @@ This repo holds scripts, settings and patches. Everything else is downloaded fro
 | What | Author | License |
 | --- | --- | --- |
 | `patches/cpu-speed/msm8974-linux-pr33.patch` | Akash P and Marc Lainez, as downloaded on 2026-12-27 from [msm8974-mainline/linux pull request 33](https://github.com/msm8974-mainline/linux/pull/33) | GPL-2.0-only |
-| `patches/*.patch` | This project, changes to Linux | GPL-2.0-only |
+| `patches/sound/00*.patch` | Marc Lainez and Craig Tatlor, from the Fairphone 2 port in [mlainez/linux-msm8x74](https://github.com/mlainez/linux-msm8x74). The driver includes code by The Linux Foundation | GPL-2.0-only. The binding file in 0005 is also offered under BSD-2-Clause |
+| `patches/sound/0100-oneplus-bacon-sound.patch` | This project, on top of the series above | GPL-2.0-only |
+| `patches/msm-mdp5-drop-stale-hwpipe-on-plane-enable.patch` | MahanHD, from [postmarketos-amami](https://github.com/MahanHD/postmarketos-amami) (patch 0011) | A change to Linux, so GPL-2.0-only. That repo has no license file of its own |
+| `patches/msm-gpu-*.patch`, `patches/msm-no-shrinker-*.patch` | This project, changes to Linux | GPL-2.0-only |
 | Text matched and replaced by `scripts/omarchy-layer.sh` | Omarchy (David Heinemeier Hansson) and moarchy (Simon Schubert) | MIT |
 | Interface, icons and wallpapers visible in the screenshots | Omarchy, moarchy and their sources; app and site logos belong to their owners | |
 | Video stills in `docs/screenshots/phone-youtube-*.png` | Big Buck Bunny, (c) Blender Foundation, [peach.blender.org](https://peach.blender.org) | CC BY 3.0 |

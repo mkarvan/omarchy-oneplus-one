@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Set PIN
+Comment=Choose the PIN for the lock screen and for admin rights
+Exec=quickshell -p /usr/share/omarchy-phone/setpin
+Icon=system-lock-screen
+Categories=Settings;

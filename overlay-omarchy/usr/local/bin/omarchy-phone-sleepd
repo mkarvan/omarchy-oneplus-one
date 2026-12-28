@@ -1,0 +1,19 @@
+#!/bin/bash
+# Runs in the desktop session: puts the PIN lock up whenever the screen goes dark,
+# and lets the phone sleep once it has been dark for a while on battery.
+LOCK=/usr/share/omarchy-phone/lock; PIN=/etc/omarchy-phone/pin-set; WAIT=${SLEEP_AFTER:-15}
+lock() { # stays up until the PIN is right; a crashed lock screen is started again
+  [ -e $PIN ] || return; pgrep -u "$UID" -f "quickshell -p $LOCK" >/dev/null && return
+  ( until quickshell -p $LOCK; do sleep 1; done ) >/dev/null 2>&1 &
+}
+dark()  { [ "$(hyprctl -j monitors | jq -r '.[0].dpmsStatus')" = false ]; }
+busy()  { [ -e "$HOME/.local/state/omarchy/indicators/stay-awake" ] || { [ -z "${SLEEP_PLUGGED:-}" ] && [ "$(cat /sys/class/power_supply/bq24190-charger/online)" = 1 ]; } || pactl list sinks short | grep -q RUNNING; }
+lock; t=0; was=0
+while sleep 3; do
+  if ! dark; then t=0; was=0; continue; fi
+  [ $was = 1 ] || { was=1; lock; }
+  busy && { t=0; continue; }
+  t=$((t+3)); [ $t -ge "$WAIT" ] || continue
+  moarchy-screen lock   # so that the Power button means "screen on" after waking
+  systemctl suspend; t=0; sleep 5
+done

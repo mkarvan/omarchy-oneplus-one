@@ -41,10 +41,31 @@ read. The image switches wallpapers instantly, and reads them at screen height i
 - GNOME Web took about 40 seconds to show its first page, because it prepared its cookie-banner blocker again at each start. With only that off, it takes about 10.
 - GTK apps drew with the processor. `GSK_RENDERER=gl` moves that to the graphics chip and cut GNOME Web's load to about a quarter.
 
+## Sound
+
+The phone's sound chip (WCD9320) had no driver in this kernel, but the Fairphone 2 has the same chip, and
+[Marc Lainez's port](https://github.com/mlainez/linux-msm8x74) has one, built on work by Craig Tatlor. [Our patch](../patches/sound/0100-oneplus-bacon-sound.patch)
+adds the OnePlus One's wiring and its separate speaker amplifier.
+
+- 24-bit playback runs without an error and is silent. Only 16-bit is audible, so the image forces that.
+- The sound bus driver has to load before the audio processor starts, or it never starts at all.
+- One register reads zero even when everything is healthy. It cost hours.
+
+## A kernel setting that broke Bluetooth
+
+Heat control switched on a scheduler option that changes an internal structure. Seventeen ready-made modules then refused to load, among
+them Bluetooth keyboards and file transfer, with nothing on screen to show it. The build turns that option off, and lists any module that
+doesn't match the kernel. Eight are left, all display drivers for hardware this phone doesn't have or need.
+
+## Waking up without a picture path
+
+After sleep, the display driver still pointed at hardware it had already released.
+[A patch from the Xperia Z1 Compact port](../patches/msm-mdp5-drop-stale-hwpipe-on-plane-enable.patch) clears that.
+
 ## Processor speed
 
 The standard kernel leaves the processor near 960 MHz of about 2,266. With the
-[experimental kernel](building.md#experimental-faster-kernel), single tasks finish in about half to two
+[full kernel](building.md#the-kernels), single tasks finish in about half to two
 thirds of the time. With all four cores busy it gains little, because it slows down at around 75 °C. Four minutes of full load gave
 no wrong results. Scrolling did not get smoother.
 

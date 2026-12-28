@@ -1,0 +1,18 @@
+#!/bin/bash
+# root: omarchy-phone-pin set    reads the new PIN from standard input, and closes USB access
+#       omarchy-phone-pin clear  back to no PIN and no password
+set -e; D=/etc/omarchy-phone; U=phone; S=/etc/sudoers.d/$U
+[ "$(id -u)" = 0 ] || { echo "needs sudo"; exit 1; }
+clear() { usermod -p '!' $U; rm -f $D/pin-set; echo "$U ALL=(ALL) NOPASSWD: ALL" > $S.new; chmod 440 $S.new; visudo -cqf $S.new; mv $S.new $S; }
+case $1 in
+ set) IFS= read -r p; [[ $p =~ ^[0-9]{6,16}$ ]] || { echo "6 to 16 digits"; exit 2; }
+  old=$(getent shadow $U | cut -d: -f2)
+  printf '%s:%s\n' $U "$p" | chpasswd
+  # prove that the lock screen will accept it before anything depends on it
+  if ! printf '%s\0' "$p" | runuser -u $U -- unix_chkpwd $U nullok; then usermod -p "$old" $U; echo "check failed"; exit 3; fi
+  echo "$U ALL=(ALL) ALL" > $S.new; chmod 440 $S.new; visudo -cqf $S.new; mkdir -p $D; touch $D/pin-set; mv $S.new $S; rm -rf /run/sudo/ts/$U; echo ok
+  # an open command line over the cable would make the PIN pointless
+  /usr/local/bin/omarchy-phone-usb off >/dev/null ;;
+ clear) clear; /usr/local/bin/omarchy-phone-usb on >/dev/null; echo ok ;;
+ *) echo "usage: omarchy-phone-pin set|clear"; exit 1 ;;
+esac

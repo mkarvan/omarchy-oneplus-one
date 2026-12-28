@@ -22,6 +22,8 @@ slurp
 satty
 pipewire
 pipewire-pulse
+alsa-utils
+alsa-ucm-conf
 wireplumber
 pamixer
 playerctl

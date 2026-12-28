@@ -1,0 +1,37 @@
+From 1bf07ec0d9445cee91f8e479149387471a4c8ef0 Mon Sep 17 00:00:00 2001
+From: Marc Lainez <marc.lainez@gmail.com>
+Date: Thu, 2 Jul 2026 00:56:50 +0200
+Subject: [PATCH] ASoC: qcom: msm8974: run the SLIMbus backend at one channel
+
+The wcd9320 codec provisions a single SLIM data channel per direction
+(RX ch 144 for playback) and the AFE port gets its channel count from
+the codec's channel map; the working downstream stack runs this
+backend at num_ch 1. Match that instead of forcing 2 channels.
+
+(cherry picked from commit f16026a7308b2885f6d6f3567fa6203c76d7ce37)
+---
+ sound/soc/qcom/msm8974.c | 11 ++++++++++-
+ 1 file changed, 10 insertions(+), 1 deletion(-)
+
+diff --git a/sound/soc/qcom/msm8974.c b/sound/soc/qcom/msm8974.c
+index ad4e5c4c414ac..399622a381880 100644
+--- a/sound/soc/qcom/msm8974.c
++++ b/sound/soc/qcom/msm8974.c
+@@ -189,7 +189,16 @@ static int msm8974_be_hw_params_fixup(struct snd_soc_pcm_runtime *rtd,
+ 	struct snd_mask *fmt = hw_param_mask(params, SNDRV_PCM_HW_PARAM_FORMAT);
+ 
+ 	rate->min = rate->max = DEFAULT_SAMPLE_RATE_48K;
+-	channels->min = channels->max = 2;
++	/*
++	 * The wcd9320 codec provisions a single SLIM data channel per
++	 * direction (RX ch 144 for playback); the working downstream stack
++	 * runs this backend at num_ch 1 (taiko_hw_params: "num_ch 1"). Forcing
++	 * the AFE port to 2 channels while the bus carries one channel's worth
++	 * of slots makes the ADSP push twice the provisioned data rate onto
++	 * the SLIM channel -> continuous corruption (crackle). Match the
++	 * codec's channel allocation.
++	 */
++	channels->min = channels->max = 1;
+ 	snd_mask_set_format(fmt, SNDRV_PCM_FORMAT_S16_LE);
+ 
+ 	return 0;
