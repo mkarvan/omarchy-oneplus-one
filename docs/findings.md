@@ -75,6 +75,12 @@ video and for moarchy's Rotate button.
 Hyprland can also fail to answer `hyprctl` for a moment while a big app like Firefox opens. The script that turns videos crashed on that
 in the emulator, so it now asks again.
 
+## The touch keys looked like touches at the bottom edge
+
+The three keys below the screen are part of the touch panel, and the kernel moves touches there up to the picture's last row. So a long
+press on a key counted as a long press on the bottom edge, which opened moarchy's AI agent page.
+[`omarchy-phone-keys`](../overlay-omarchy/usr/local/bin/omarchy-phone-keys) treats a touch that starts and ends in that last row as a key.
+
 ## Processor speed
 
 The standard kernel leaves the processor near 960 MHz of about 2,266. With the

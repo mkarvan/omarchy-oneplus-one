@@ -78,7 +78,8 @@ container run --rm -c 8 -m 12G --cap-add ALL -e ROOTFS=/work/build/omarchy/rootf
 
 `DRIVE=emu-drive-omarchy2.py` visits the app drawer, control center, themes and menu instead, and
 `DRIVE=emu-drive-omarchy3.py` tries the screen-off time, the Rotate button and full-screen turning.
-`DRIVE=emu-drive-omarchy4.py` sets a PIN and then taps the added buttons in the pull-down panel. Screenshots and logs go to `build/emu/`, and a run takes about
+`DRIVE=emu-drive-omarchy4.py` sets a PIN and then taps the added buttons in the pull-down panel.
+`DRIVE=emu-drive-omarchy5.py` checks that each app gets its own screen, and what the touch keys do. Screenshots and logs go to `build/emu/`, and a run takes about
 10 minutes. Look at the screenshots to judge it: the command ends without an error even if something went wrong. On a busy computer the
 emulated phone can fall behind, so repeat a run full of `[timeout]` lines.
 For the test image, leave out both settings and use `hyprland` or `sway` in place of `omarchy`. `sway` offers only OpenGL ES 2.0, so

@@ -38,6 +38,9 @@ P
 # Square corners in the interface too, as Omarchy itself looks.
 sed -i 's/^corners = "large"/corners = "square"/' $R/usr/share/moarchy/ui.toml
 grep -q '^corners = "square"' $R/usr/share/moarchy/ui.toml
+# The touch keys below the screen sit where a long press would open the AI agent page.
+sed -i 's/^hold = "agent"/hold = "none"/' $R/usr/share/moarchy/ui.toml
+grep -q '^hold = "none"' $R/usr/share/moarchy/ui.toml
 install -D -m644 $R/usr/share/moarchy/ui.toml $R/etc/skel/.config/omarchy/ui.toml
 # No calls, SMS or SIM on this phone's kernel: hide those apps.
 for n in Phone Messages SIM; do

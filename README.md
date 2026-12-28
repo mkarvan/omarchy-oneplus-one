@@ -33,6 +33,8 @@ Tested on one OnePlus One (64 GB), on 2026-12-27, mostly for minutes at a time r
 | | |
 | --- | --- |
 | Screen, touch, on-screen keyboard | Works |
+| Touch keys below the screen | Left shows open apps, middle goes home, right goes back. Back goes back a page in a browser, which is untested, and otherwise hides the keyboard, then closes the app |
+| Apps | Each opens on its own full screen |
 | 3D graphics | Works (OpenGL ES 3.0). Rounded corners must stay off, [see below](docs/findings.md#rounded-corners-lock-up-the-graphics-chip) |
 | Wi-Fi | Works |
 | Starting by itself | Works after a restart, in about 50 seconds. A start from fully off and unplugged is not confirmed yet |
@@ -81,7 +83,7 @@ A script taps, swipes, switches themes and saves screenshots:
   <img src="docs/screenshots/emulator-control-center.png" width="19%" alt="Control center">
   <img src="docs/screenshots/emulator-themes.png" width="19%" alt="Theme picker">
   <img src="docs/screenshots/emulator-menu.png" width="19%" alt="Omarchy menu">
-  <img src="docs/screenshots/emulator-keyboard.png" width="19%" alt="Two terminals and the on-screen keyboard">
+  <img src="docs/screenshots/emulator-open-apps.png" width="19%" alt="Open apps, as the left touch key shows them">
 </p>
 <p align="center"><sub>Emulator screenshots.</sub></p>
 

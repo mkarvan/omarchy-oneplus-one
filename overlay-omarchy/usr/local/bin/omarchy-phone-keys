@@ -1,0 +1,69 @@
+#!/usr/bin/env python3
+"""The three touch keys below the screen. Prints menu, home or back for each press.
+
+They are part of the touch panel, just below the picture, and the kernel moves
+touches there up to the picture's last row. So a touch that begins and ends in
+that row, without wandering, is a key. The panel starts this and acts on it."""
+import array, ctypes, fcntl, glob, os, struct, subprocess, sys, time
+
+EVENT = struct.Struct("@llHHi")
+EV_KEY, BTN_TOUCH = 1, 0x14A
+ORDER = ("menu", "home", "back")     # left to right
+
+
+def panel():
+    for d in sorted(glob.glob("/sys/class/input/event*")):
+        if "Synaptics" in open(d + "/device/name").read():
+            return "/dev/input/" + os.path.basename(d)
+    sys.exit("no touch panel")
+
+
+def axis(fd, n):  # value, lowest, highest
+    b = array.array("i", [0] * 6)
+    fcntl.ioctl(fd, 0x80184540 + n, b)
+    return b[0], b[1], b[2]
+
+
+def only_touches(fd):
+    """Wake up only when a finger lands or lifts, not for every movement."""
+    for kind, codes in ((EV_KEY, (BTN_TOUCH,)), (3, ()), (4, ())):
+        bits = array.array("B", [0] * 96)
+        for c in codes:
+            bits[c // 8] |= 1 << c % 8
+        try:
+            fcntl.ioctl(fd, 0x40104593, struct.pack("=IIQ", kind, len(bits), bits.buffer_info()[0]))
+        except OSError:
+            pass
+
+
+def usable():
+    """Not while the PIN lock is up or the screen is dark."""
+    try:
+        if open("/sys/class/drm/card0-DSI-1/dpms").read().strip() != "On":
+            return False
+    except OSError:
+        pass
+    return subprocess.run(["pgrep", "-f", "quickshell -p /usr/share/omarchy-phone/lock"], stdout=subprocess.DEVNULL).returncode != 0
+
+
+def main():
+    fd = os.open(panel(), os.O_RDONLY)
+    only_touches(fd)
+    down = None
+    while True:
+        data = os.read(fd, EVENT.size * 32)
+        for i in range(0, len(data) - EVENT.size + 1, EVENT.size):
+            _, _, kind, code, value = EVENT.unpack_from(data, i)
+            if (kind, code) != (EV_KEY, BTN_TOUCH):
+                continue
+            (x, _, width), (y, _, height) = axis(fd, 0), axis(fd, 1)
+            if value:
+                down = (x, time.monotonic()) if y >= height and usable() else None
+            elif down:
+                if y >= height and abs(x - down[0]) < width / 8 and time.monotonic() - down[1] < 2:
+                    print(ORDER[min(2, x * 3 // (width + 1))], flush=True)
+                down = None
+
+
+ctypes.CDLL(None).prctl(1, 15, 0, 0, 0)  # end together with the panel
+main()

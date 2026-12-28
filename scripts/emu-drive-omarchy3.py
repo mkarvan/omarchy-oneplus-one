@@ -61,9 +61,9 @@ print(sh('pgrep -af "swayidle|omarchy-phone|sshd"; systemctl is-enabled sshd; sy
 sh('(setsid quickshell -p /usr/share/omarchy-phone/screenoff >/dev/null 2>&1 &)'); time.sleep(40); shot('14-screen-off')
 print(sh('omarchy-phone-screenoff 300; sleep 3; pgrep -af swayidle; omarchy-phone-screenoff 600; pkill -f omarchy-phone/screenoff'))
 print('before',turned())
-sh('omarchy-shell shell summon moarchy.control-center'); time.sleep(40); touch(884,440); time.sleep(20)
+sh('omarchy-shell shell summon moarchy.control-center'); time.sleep(40); touch(668,495); time.sleep(20)
 print('rotate',turned()); shot('15-rotated')
-touch(495,336); time.sleep(20); print('rotate back, tapping the turned button',turned())  # only lands if touch turned too
+touch(495,727); time.sleep(20); print('rotate back, tapping the turned button',turned())  # only lands if touch turned too
 sh('omarchy-shell shell hide moarchy.control-center'); time.sleep(5)
 for k in (1,2):
     sh('(setsid firefox --kiosk about:blank >/dev/null 2>&1 &)'); t1=time.time()

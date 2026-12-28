@@ -4,6 +4,7 @@ Operation = Upgrade
 Type = Path
 Target = usr/share/moarchy/plugins/moarchy.common/Widgets.js
 Target = usr/share/moarchy/plugins/moarchy.common/widgets/Toggles.qml
+Target = usr/share/moarchy/plugins/moarchy.gestures/Service.qml
 
 [Action]
 Description = Fitting the pull-down panel to this phone

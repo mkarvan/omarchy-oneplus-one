@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Fit the pull-down panel to this phone: buttons for USB, SSH, earphones and the
-screen-off time, and a Rotate button that turns the touch panel too.
+screen-off time, a Rotate button that turns the touch panel too, and the three
+touch keys below the screen (omarchy-phone-keys), and one screen per app
+(omarchy-phone-oneapp).
 Run at image build (argument: the image's folder) and by a pacman hook, since
 updates replace these files. Running it twice changes nothing."""
 import sys
@@ -38,4 +40,40 @@ fit('widgets/Toggles.qml', [
   # the sound and USB switches take longer than the first look
   ('    recheck.restart()\n', '    recheck.restart(); recheckLate.restart()\n', 'recheckLate.restart'),
   ('  Timer { id: recheck;', '  Timer { id: recheckLate; interval: 3500; onTriggered: widget.refresh() }\n  Timer { id: recheck;', 'id: recheckLate'),
+])
+
+KEYS = r"""  // OnePlus One: the touch keys below the screen, and what Back means in a browser.
+  Process {
+    id: touchKeys
+    running: true
+    command: ["/usr/local/bin/omarchy-phone-keys"]
+    stdout: SplitParser { onRead: key => root.touchKey(key.trim()) }
+    onExited: touchKeysAgain.restart()
+  }
+  Timer { id: touchKeysAgain; interval: 5000; onTriggered: touchKeys.running = true }
+  // Every new window gets a screen of its own.
+  Process { id: oneApp; running: true; command: ["/usr/local/bin/omarchy-phone-oneapp"]; onExited: oneAppAgain.restart() }
+  Timer { id: oneAppAgain; interval: 5000; onTriggered: oneApp.running = true }
+
+  function touchKey(key: string): void {
+    if (key === "back") { root.startKeyboardProbe(); root.performBack(); return }
+    var overview = root.isOpen(Sheet.WORKSPACE_OVERVIEW)
+    root.hideCoveringSurfaces()
+    if (key === "home") root.run("home")
+    else if (key === "menu" && !overview) Sheet.summon(root.shell, Sheet.WORKSPACE_OVERVIEW)
+  }
+
+  // A browser goes back a page, or leaves full screen, instead of closing.
+  function browserBack(tl): bool {
+    if (!/firefox|chromium|brave/i.test(String(tl.appId || ""))) return false
+    var k = tl.fullscreen ? 'mods = "", key = "Escape"' : 'mods = "ALT", key = "Left"'
+    Quickshell.execDetached(["bash", "-c", 'for s in down up; do hyprctl dispatch "hl.dsp.send_key_state({ $1, state = \\"$s\\" })"; sleep 0.05; done', "_", k])
+    return true
+  }
+
+"""
+fit('../moarchy.gestures/Service.qml', [
+  ('  IpcHandler {\n    target: "gestures"\n', KEYS + '  IpcHandler {\n    target: "gestures"\n', 'id: touchKeys\n'),
+  ('    if (tl) { tl.close(); return }\n', '    if (tl && root.browserBack(tl)) return\n    if (tl) { tl.close(); return }\n', 'root.browserBack(tl)'),
+  ('    function geometry(): string {\n', '    function key(name: string): string { root.touchKey(name); return "ok: " + name }\n\n    function geometry(): string {\n', 'function key(name'),
 ])
